@@ -1,0 +1,149 @@
+{
+  "nav": {
+    "settingsTitle": "上下文设置",
+    "commandTitle": "AGY 上下文大小设置"
+  },
+  "presets": {
+    "128k": {
+      "label": "128K",
+      "description": "轻量快速，最低 token 消耗"
+    },
+    "200k": {
+      "label": "200K",
+      "description": "稳健均衡，适合日常开发"
+    },
+    "250k": {
+      "label": "250K",
+      "description": "甜点区，在 272K 前留出余量"
+    },
+    "272k": {
+      "label": "272K（推荐）",
+      "description": "推荐阈值，兼顾上下文容量与质量，减少长上下文衰减与变慢"
+    },
+    "400k": {
+      "label": "400K",
+      "description": "中大型重构，减少中途压缩次数"
+    },
+    "512k": {
+      "label": "512K",
+      "description": "超长上下文任务"
+    }
+  },
+  "cooldown": {
+    "30s": "30 秒",
+    "60s": "60 秒",
+    "90s": "90 秒（推荐）",
+    "3m": "3 分钟",
+    "5m": "5 分钟"
+  },
+  "composer": {
+    "title": "上下文压缩上限",
+    "customLabel": "{{threshold}}（自定义）",
+    "customDescription": "{{exact}} tokens",
+    "offLabel": "关闭自动压缩",
+    "offDescription": "暂停自动压缩，使用 AGY 默认行为",
+    "toastPaused": "已暂停 AGY 自动压缩",
+    "toastThresholdSet": "AGY 自动压缩阈值已设为 {{threshold}}"
+  },
+  "settings": {
+    "errorSectionTitle": "AGY 上下文设置",
+    "loadErrorLabel": "读取设置失败",
+    "retry": "重试",
+    "invalidLabel": "已保存的配置格式异常",
+    "resetDefaultShort": "恢复默认 (272K)",
+    "toastResetSuccess": "已恢复默认设置（272K）",
+    "saveFailed": "保存失败：{{error}}",
+    "summary": {
+      "sectionTitle": "当前生效配置",
+      "eyebrow": "AGY 自动压缩上下文上限",
+      "paused": "已暂停",
+      "exactMetric": "{{used}} / 1,048,576 tokens（{{pct}}%）",
+      "statusActive": "运行中",
+      "statusOff": "已关闭",
+      "legendMin": "50K",
+      "legendRecommended": "272K 推荐阈值",
+      "legendMax": "1M 窗口上限"
+    },
+    "threshold": {
+      "sectionTitle": "上下文阈值",
+      "enableLabel": "启用自动压缩",
+      "enableHint": "达到阈值自动触发 AGY 原生 /compact，关闭后仅使用 AGY 默认行为",
+      "toastEnabled": "已开启 AGY 自动压缩（{{threshold}}）",
+      "toastDisabled": "已暂停 AGY 自动压缩",
+      "presetsLabel": "快捷档位",
+      "presetsHint": "点选即刻生效，同步更新 Paseo 插件与 AGY 中途刹车 Hook",
+      "presetAccessibility": "设置上下文阈值为 {{label}}",
+      "toastPresetChanged": "上下文阈值已切换为 {{threshold}}",
+      "customLabel": "自定义阈值（tokens）",
+      "customHint": "支持填精确数字或简写，如 240000、250k、272K（范围 50K – 1M）",
+      "customPlaceholder": "例如 272000 或 250k",
+      "applyButton": "应用阈值",
+      "applyAccessibility": "应用自定义上下文阈值",
+      "toastCustomApplied": "上下文阈值已设为 {{threshold}}（{{exact}} tokens）",
+      "errorEmpty": "请输入上下文阈值，例如 250k 或 272000",
+      "errorFormat": "格式无效，请输入数字或带 k/m 后缀，例如 250k、272000",
+      "errorRange": "阈值需在 {{min}}（{{minExact}}）到 {{max}}（{{maxExact}}）之间"
+    },
+    "strategy": {
+      "sectionTitle": "触发策略",
+      "midTurnLabel": "长任务中途刹车压缩并自动续跑",
+      "midTurnHint": "多步工具调用中途超过阈值时，在步骤间隙安全暂停、压缩并自动接着完成剩余任务",
+      "toastMidTurnOn": "已开启中途刹车压缩",
+      "toastMidTurnOff": "已关闭中途刹车压缩",
+      "endOfTurnLabel": "单轮结束兜底压缩",
+      "endOfTurnHint": "回合完成时如果上下文已超阈值，自动发送 /compact 为下一轮腾出空间",
+      "toastEndOfTurnOn": "已开启回合末兜底压缩",
+      "toastEndOfTurnOff": "已关闭回合末兜底压缩",
+      "cooldownLabel": "防连环压缩冷却时间",
+      "cooldownHint": "同一会话刚触发过自动压缩后，在此时间内不会重复触发",
+      "toastCooldownUpdated": "冷却时间已更新"
+    },
+    "prompts": {
+      "sectionTitle": "自定义压缩提示词与重置",
+      "resumeLabel": "自定义压缩提示词",
+      "resumeHint": "长任务中途触发自动压缩时发送；可直接以 /compact 开头，或只写正文（系统会自动补全且不重复）",
+      "resumeAccessibility": "中途压缩并续跑的提示词",
+      "endLabel": "单轮结束附加压缩提示词（可选）",
+      "endHint": "回合正常结束超限时发送；留空则仅发送纯 /compact（避免触发多余续跑）",
+      "endAccessibility": "回合结束时的压缩提示词",
+      "endPlaceholder": "留空则发送纯 /compact",
+      "conflictError": "这条提示词已在别处更新。可先复制草稿，再点「载入已保存的提示词」。",
+      "fillDefaultButton": "填入默认提示词",
+      "saveButton": "保存提示词",
+      "saveAccessibility": "保存压缩提示词",
+      "toastSaved": "压缩提示词已保存",
+      "loadSavedLabel": "载入已保存的提示词",
+      "loadSavedHint": "只放弃与其他窗口冲突的草稿",
+      "loadSavedAction": "载入",
+      "resetAllLabel": "恢复全部默认设置",
+      "resetAllHint": "重置为 272K 阈值、默认压缩提示词与全部推荐策略",
+      "resetAllAction": "恢复默认"
+    },
+    "howItWorks": {
+      "sectionTitle": "工作原理",
+      "step1Title": "1. 中途刹车（AGY PreInvocation Hook）",
+      "step1Body": "在 Paseo 托管的 AGY 回合中，每次后续模型调用前读取会话转录里最新的 PLANNER_RESPONSE token 用量。达到阈值时写入刹车标记并在步骤间隙安全终止当前回合。",
+      "step2Title": "2. 自动压缩与续跑（Paseo 回合 Hook）",
+      "step2Body": "回合停止且会话空闲后，Paseo 检测到刹车标记，自动发送带续跑提示词的 /compact 指令，压缩上下文并无缝接着完成剩余任务。",
+      "step3Title": "3. 回合末兜底与安全保护",
+      "step3Body": "若回合正常结束时已超阈值且未触发中途刹车，会自动发送 /compact 为下一轮腾出空间。按会话冷却防止连环压缩，停用插件时会自动解除外部 Hook 生效。"
+    },
+    "status": {
+      "sectionTitle": "运行状态",
+      "hookLabel": "AGY PreInvocation Hook",
+      "hookNotInstalledHint": "未检测到挂载（{{path}}），长任务中途刹车不会触发",
+      "hookInstalling": "挂载中…",
+      "hookInstallAction": "一键挂载",
+      "hookChecking": "检测中…",
+      "hookInstalled": "已挂载",
+      "hookUnknown": "未知",
+      "lastCompactLabel": "最近一次自动压缩",
+      "loading": "读取中…",
+      "neverTriggered": "尚未触发",
+      "syncedConfigLabel": "Hook 同步配置",
+      "toastHookInstalled": "已自动挂载 AGY PreInvocation Hook，所有 Paseo 托管的 AGY 会话即刻生效。",
+      "toastHookAlreadyInstalled": "AGY PreInvocation Hook 已挂载，无需重复安装。",
+      "toastHookScriptMissing": "未找到刹车脚本：{{path}}"
+    }
+  }
+}

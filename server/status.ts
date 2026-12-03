@@ -1,0 +1,236 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  ensureDataDirs,
+  getConfigPath,
+  getDataDir,
+  getLatestCompactTimestamp,
+  readConfig,
+} from "./config";
+
+const HOOK_GROUP_NAME = "paseo-agy-auto-compact";
+const HOOK_SCRIPT_BASENAME = "agy-pre-invocation-brake.mjs";
+
+interface AgyHookAction {
+  type?: string;
+  command?: string;
+  timeout?: number;
+  hooks?: AgyHookAction[];
+}
+
+interface AgyHookGroup {
+  PreInvocation?: AgyHookAction[];
+  [key: string]: unknown;
+}
+
+type AgyHooksFile = Record<string, unknown>;
+
+export function getHooksFilePath(): string {
+  const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || path.join(os.homedir(), ".gemini");
+  return path.join(geminiDir, "config", "hooks.json");
+}
+
+function toDisplayPath(filePath: string): string {
+  const home = os.homedir();
+  if (home && (filePath === home || filePath.startsWith(`${home}${path.sep}`))) {
+    return `~${filePath.slice(home.length)}`;
+  }
+  return filePath;
+}
+
+export function getInstalledHookScriptPath(): string {
+  return path.join(getDataDir(), HOOK_SCRIPT_BASENAME);
+}
+
+export function resolveBundledHookScriptPath(): string | null {
+  const candidates: string[] = [
+    path.join(process.cwd(), "scripts", HOOK_SCRIPT_BASENAME),
+  ];
+
+  try {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(
+      path.resolve(moduleDir, "..", "scripts", HOOK_SCRIPT_BASENAME),
+      path.resolve(moduleDir, "scripts", HOOK_SCRIPT_BASENAME),
+    );
+  } catch {
+    // Ignore when bundled in a context without a file URL
+  }
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function resolveNodeBinary(): string {
+  const execBase = path.basename(process.execPath).toLowerCase();
+  if (execBase === "node" || execBase === "node.exe" || execBase.startsWith("node-")) {
+    return process.execPath;
+  }
+  return "node";
+}
+
+function quoteCommandArg(arg: string): string {
+  return /\s/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+}
+
+function readHooksFile(filePath: string): AgyHooksFile {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as AgyHooksFile;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function listActionsContainBrakeHook(actions: unknown): boolean {
+  if (!Array.isArray(actions)) return false;
+  for (const item of actions) {
+    if (!item || typeof item !== "object") continue;
+    const action = item as AgyHookAction;
+    if (typeof action.command === "string" && action.command.includes(HOOK_SCRIPT_BASENAME)) {
+      return true;
+    }
+    if (Array.isArray(action.hooks) && listActionsContainBrakeHook(action.hooks)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasAutoCompactHook(hooks: AgyHooksFile): boolean {
+  // Legacy / top-level PreInvocation format
+  if (listActionsContainBrakeHook(hooks.PreInvocation)) {
+    return true;
+  }
+
+  // Native Antigravity named-group hooks.json format:
+  // { "<groupName>": { "PreInvocation": [{ "type": "command", "command": "...", "timeout": 5 }] } }
+  for (const entry of Object.values(hooks)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const group = entry as AgyHookGroup;
+    if (listActionsContainBrakeHook(group.PreInvocation)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function copyHookScriptToDataDir(sourcePath: string): string {
+  ensureDataDirs();
+  const targetPath = getInstalledHookScriptPath();
+  const tmpPath = `${targetPath}.${process.pid}.tmp`;
+  fs.copyFileSync(sourcePath, tmpPath);
+  fs.chmodSync(tmpPath, 0o755);
+  fs.renameSync(tmpPath, targetPath);
+  return targetPath;
+}
+
+/**
+ * If the user previously installed the managed hook copy in plugin-data,
+ * keep it updated when the plugin reloads or upgrades without touching hooks.json.
+ */
+export function syncInstalledHookScript(): void {
+  try {
+    const installedPath = getInstalledHookScriptPath();
+    if (!fs.existsSync(installedPath)) return;
+    const bundledPath = resolveBundledHookScriptPath();
+    if (!bundledPath) return;
+    copyHookScriptToDataDir(bundledPath);
+  } catch (err) {
+    console.error("[agy-auto-compact] Failed to sync installed hook script:", err);
+  }
+}
+
+export async function getAutoCompactStatus() {
+  const hooksFilePath = getHooksFilePath();
+  const bundledScriptPath = resolveBundledHookScriptPath();
+  const hooks = readHooksFile(hooksFilePath);
+  const cfg = readConfig();
+
+  return {
+    hookInstalled: hasAutoCompactHook(hooks),
+    hooksFilePath: toDisplayPath(hooksFilePath),
+    hookScriptPath: toDisplayPath(bundledScriptPath ?? getInstalledHookScriptPath()),
+    configFilePath: toDisplayPath(getConfigPath()),
+    activeThresholdTokens: cfg.thresholdTokens,
+    lastCompactAt: getLatestCompactTimestamp(),
+  };
+}
+
+export async function installAutoCompactHook() {
+  const hooksFilePath = getHooksFilePath();
+  const bundledScriptPath = resolveBundledHookScriptPath();
+  if (!bundledScriptPath) {
+    const missingPath = toDisplayPath(path.join(process.cwd(), "scripts", HOOK_SCRIPT_BASENAME));
+    return {
+      hookInstalled: false,
+      code: "script_missing" as const,
+      hookScriptPath: missingPath,
+      message: `Hook script not found: ${missingPath}`,
+    };
+  }
+
+  const hooks = readHooksFile(hooksFilePath);
+  if (hasAutoCompactHook(hooks)) {
+    return {
+      hookInstalled: true,
+      code: "already_installed" as const,
+      hookScriptPath: toDisplayPath(
+        fs.existsSync(getInstalledHookScriptPath())
+          ? getInstalledHookScriptPath()
+          : bundledScriptPath,
+      ),
+      message: "AGY PreInvocation hook is already installed.",
+    };
+  }
+
+  const stableScriptPath = copyHookScriptToDataDir(bundledScriptPath);
+  const nodeBin = resolveNodeBinary();
+  const command = `${quoteCommandArg(nodeBin)} ${quoteCommandArg(stableScriptPath)}`;
+
+  const existingGroup =
+    hooks[HOOK_GROUP_NAME] &&
+    typeof hooks[HOOK_GROUP_NAME] === "object" &&
+    !Array.isArray(hooks[HOOK_GROUP_NAME])
+      ? (hooks[HOOK_GROUP_NAME] as AgyHookGroup)
+      : {};
+  const existingPre = Array.isArray(existingGroup.PreInvocation)
+    ? existingGroup.PreInvocation
+    : [];
+
+  const nextHooks: AgyHooksFile = {
+    ...hooks,
+    [HOOK_GROUP_NAME]: {
+      ...existingGroup,
+      PreInvocation: [
+        ...existingPre,
+        {
+          type: "command",
+          command,
+          timeout: 5,
+        },
+      ],
+    },
+  };
+
+  fs.mkdirSync(path.dirname(hooksFilePath), { recursive: true });
+  const tmpPath = `${hooksFilePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(nextHooks, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, hooksFilePath);
+
+  console.log(`[agy-auto-compact] Registered PreInvocation hook in ${hooksFilePath}`);
+  return {
+    hookInstalled: true,
+    code: "installed" as const,
+    hookScriptPath: toDisplayPath(stableScriptPath),
+    message: "AGY PreInvocation hook installed.",
+  };
+}

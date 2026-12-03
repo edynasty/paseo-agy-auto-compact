@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171E2E"/>
+      <stop offset="100%" stop-color="#0D111A"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="120" y1="320" x2="392" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="65%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+    <linearGradient id="chevron" x1="256" y1="184" x2="256" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)" stroke="#27324A" stroke-width="8"/>
+  <!-- Outer gauge track (270 deg concentric arc centered at 256, 240, r=144) -->
+  <path d="M 154.2 341.8 A 144 144 0 1 1 357.8 341.8" stroke="#253047" stroke-width="26" stroke-linecap="round"/>
+  <!-- Active gauge arc up to 272K threshold marker (exact same circle) -->
+  <path d="M 154.2 341.8 A 144 144 0 0 1 268.6 96.5" stroke="url(#arc)" stroke-width="26" stroke-linecap="round"/>
+  <!-- Threshold indicator dot -->
+  <circle cx="268.6" cy="96.5" r="16" fill="#0D111A" stroke="#34D399" stroke-width="8"/>
+  <!-- Inward compact arrows -->
+  <path d="M 188 198 L 236 242 L 188 286" stroke="url(#chevron)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 324 198 L 276 242 L 324 286" stroke="url(#chevron)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Center compact bar -->
+  <rect x="247" y="188" width="18" height="108" rx="9" fill="#34D399"/>
+  <!-- Bottom badge pill -->
+  <rect x="174" y="366" width="164" height="52" rx="26" fill="#182235" stroke="#2D3C59" stroke-width="4"/>
+  <text x="256" y="401" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', sans-serif" font-size="28" font-weight="700" fill="#E2E8F0" letter-spacing="1">272K</text>
+</svg>

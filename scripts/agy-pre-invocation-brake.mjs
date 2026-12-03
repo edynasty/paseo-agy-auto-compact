@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const PASEO_HOME = process.env.PASEO_HOME || path.join(os.homedir(), ".paseo");
+const DATA_DIR = path.join(PASEO_HOME, "plugin-data", "paseo-agy-auto-compact");
+const CONFIG_PATH = path.join(DATA_DIR, "config.json");
+const ACTIVE_MARKER_PATH = path.join(DATA_DIR, "brake-hook-active");
+const BRAKES_DIR = path.join(DATA_DIR, "brakes");
+const COOLDOWN_DIR = path.join(DATA_DIR, "cooldown");
+const AGENTS_DIR = path.join(DATA_DIR, "agents");
+const LOG_PATH = path.join(DATA_DIR, "hook.log");
+
+const DEFAULT_CONFIG = {
+  enabled: true,
+  thresholdTokens: 272000,
+  midTurnBrake: true,
+  cooldownMs: 90_000,
+  debug: false,
+  testOverride: null,
+};
+
+function logLine(msg) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.appendFileSync(LOG_PATH, `${new Date().toISOString()} ${msg}\n`, "utf8");
+  } catch {
+    // ignore logging failure
+  }
+}
+
+function readConfig() {
+  try {
+    const raw = fs.readFileSync(CONFIG_PATH, "utf8");
+    return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+function safeId(id) {
+  return String(id).replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+function readStdinJson(timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.off("data", onData);
+      process.stdin.off("end", finish);
+      process.stdin.off("error", finish);
+      process.stdin.pause();
+      const text = Buffer.concat(chunks).toString("utf8").trim();
+      if (!text) return resolve(null);
+      try {
+        resolve(JSON.parse(text));
+      } catch {
+        resolve(null);
+      }
+    };
+    const onData = (buf) => {
+      chunks.push(typeof buf === "string" ? Buffer.from(buf, "utf8") : buf);
+      const text = Buffer.concat(chunks).toString("utf8").trim();
+      if (text.startsWith("{") && text.endsWith("}")) {
+        try {
+          JSON.parse(text);
+          finish();
+        } catch {
+          // incomplete JSON, keep reading
+        }
+      }
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    process.stdin.on("data", onData);
+    process.stdin.on("end", finish);
+    process.stdin.on("error", finish);
+  });
+}
+
+function readLatestTokenUsage(transcriptPath) {
+  const fd = fs.openSync(transcriptPath, "r");
+  try {
+    const stat = fs.fstatSync(fd);
+    if (stat.size === 0) return null;
+    const tailBytes = Math.min(stat.size, 256 * 1024);
+    const start = stat.size - tailBytes;
+    const buf = Buffer.allocUnsafe(tailBytes);
+    fs.readSync(fd, buf, 0, tailBytes, start);
+    const lines = buf.toString("utf8").split("\n");
+    // Drop possibly truncated first line if we didn't read from byte 0
+    if (start > 0 && lines.length > 0) lines.shift();
+
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (row.type === "CHECKPOINT") {
+        // Just compacted; no post-compaction planner response yet.
+        return { justCompacted: true, usedTokens: 0, stepIndex: row.step_index ?? -1 };
+      }
+      if (row.type === "PLANNER_RESPONSE") {
+        const input = Number(row.input_tokens || 0);
+        const cacheRead = Number(row.cache_read_tokens || 0);
+        const output = Number(row.output_tokens || 0);
+        return {
+          justCompacted: false,
+          usedTokens: input + cacheRead + output,
+          stepIndex: Number(row.step_index ?? -1),
+        };
+      }
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readCooldown(conversationId) {
+  try {
+    const p = path.join(COOLDOWN_DIR, `${safeId(conversationId)}.json`);
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function readAgentState(agentId) {
+  try {
+    const p = path.join(AGENTS_DIR, `${safeId(agentId)}.json`);
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonAtomic(filePath, obj) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, "utf8");
+  fs.renameSync(tmp, filePath);
+}
+
+async function main() {
+  const payload = await readStdinJson();
+  if (!payload || payload.hookEventName !== "PreInvocation") {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  // The hook is installed globally, but only a running Paseo plugin can resume a braked turn.
+  if (!fs.existsSync(ACTIVE_MARKER_PATH)) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  const config = readConfig();
+  if (!config.enabled || !config.midTurnBrake) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  // Only brake inside Paseo-managed AGY sessions; never pause standalone terminal/Desktop agy sessions.
+  const paseoAgentId = process.env.PASEO_AGENT_ID;
+  if (!paseoAgentId) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  const conversationId = payload.conversationId;
+  const transcriptPath = payload.transcriptPath;
+  const invocationNum = Number(payload.invocationNum ?? 0);
+
+  // Only brake mid-turn (invocationNum >= 1), never on the first LLM call of a user prompt or /compact turn.
+  if (!conversationId || !transcriptPath || invocationNum < 1) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  const override =
+    config.testOverride && config.testOverride.conversationId === conversationId
+      ? config.testOverride
+      : null;
+
+  // Skip background Paseo subagents by default so they don't fire premature finish notifications.
+  const agentState = readAgentState(paseoAgentId);
+  if (agentState?.background === true && !override?.allowBackground) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  let usage = null;
+  try {
+    usage = readLatestTokenUsage(transcriptPath);
+  } catch (err) {
+    if (config.debug) logLine(`readLatestTokenUsage error: ${String(err)}`);
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  if (!usage || usage.justCompacted) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  const threshold = Number(override ? override.thresholdTokens : config.thresholdTokens);
+
+  if (config.debug) {
+    logLine(
+      `check conv=${conversationId} inv=${invocationNum} step=${usage.stepIndex} used=${usage.usedTokens} threshold=${threshold}`,
+    );
+  }
+
+  if (usage.usedTokens < threshold) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  const cooldown = readCooldown(conversationId);
+  const now = Date.now();
+  if (
+    (cooldown.lastBrakeAt && now - cooldown.lastBrakeAt < config.cooldownMs) ||
+    (cooldown.lastCompactSentAt && now - cooldown.lastCompactSentAt < config.cooldownMs) ||
+    (typeof cooldown.lastBrakeStepIndex === "number" &&
+      cooldown.lastBrakeStepIndex === usage.stepIndex)
+  ) {
+    if (config.debug) {
+      logLine(`skip cooldown conv=${conversationId} step=${usage.stepIndex}`);
+    }
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  // Write brake marker for Paseo agent.turn.after to consume and send /compact <resumePrompt>
+  writeJsonAtomic(path.join(BRAKES_DIR, `${safeId(conversationId)}.json`), {
+    conversationId,
+    usedTokens: usage.usedTokens,
+    thresholdTokens: threshold,
+    stepIndex: usage.stepIndex,
+    invocationNum,
+    timestamp: now,
+  });
+  writeJsonAtomic(path.join(COOLDOWN_DIR, `${safeId(conversationId)}.json`), {
+    ...cooldown,
+    lastBrakeAt: now,
+    lastBrakeStepIndex: usage.stepIndex,
+  });
+
+  logLine(
+    `BRAKE conv=${conversationId} inv=${invocationNum} step=${usage.stepIndex} used=${usage.usedTokens} >= ${threshold}`,
+  );
+
+  const out = {
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage: `[paseo-agy-auto-compact] Context reached ${usage.usedTokens.toLocaleString("en-US")} tokens (>= ${threshold.toLocaleString("en-US")}); pausing safely between steps for automatic /compact and resume.`,
+        },
+      },
+    ],
+    terminationBehavior: "terminate",
+  };
+  process.stdout.write(`${JSON.stringify(out)}\n`);
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    logLine(`fatal error (fail-open): ${String(err)}`);
+    process.stdout.write("{}\n");
+    process.exit(0);
+  });

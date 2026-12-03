@@ -1,0 +1,44 @@
+{
+  "name": "paseo-agy-auto-compact",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "author": "edynasty",
+  "description": "Automatically compacts Antigravity (AGY) context at a configurable token threshold with mid-turn brake-and-resume and end-of-turn fallback.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edynasty/paseo-agy-auto-compact.git"
+  },
+  "homepage": "https://github.com/edynasty/paseo-agy-auto-compact#readme",
+  "bugs": {
+    "url": "https://github.com/edynasty/paseo-agy-auto-compact/issues"
+  },
+  "files": [
+    "LICENSE",
+    "paseo-plugin.json",
+    "assets/",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.client.ts",
+    "index.client.tsx",
+    "index.server.ts",
+    "index.server.tsx",
+    "client/",
+    "server/",
+    "shared/",
+    "scripts/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test test/auto-compact.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.18.2",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
