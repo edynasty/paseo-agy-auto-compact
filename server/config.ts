@@ -52,6 +52,7 @@ export const DEFAULT_CONFIG: AutoCompactConfig = {
 
 export interface AgentState {
   background: boolean;
+  sessionId?: string | null;
   updatedAt: number;
 }
 
@@ -160,6 +161,15 @@ export function writeCooldown(conversationId: string, patch: Partial<CooldownSta
   const tmpPath = `${filePath}.${process.pid}.tmp`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
   fs.renameSync(tmpPath, filePath);
+}
+
+export function readAgentState(agentId: string): AgentState | null {
+  try {
+    const filePath = path.join(getAgentsDir(), `${safeId(agentId)}.json`);
+    return JSON.parse(fs.readFileSync(filePath, "utf8")) as AgentState;
+  } catch {
+    return null;
+  }
 }
 
 export function writeAgentState(agentId: string, state: AgentState): void {

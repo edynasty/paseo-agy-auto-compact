@@ -4,6 +4,7 @@ import { DEFAULT_RESUME_PROMPT, buildCompactCommand } from "../shared/settings";
 import {
   claimBrakeMarker,
   clearBrakeMarker,
+  readAgentState,
   readBrakeMarker,
   readConfig,
   readCooldown,
@@ -72,13 +73,25 @@ function turnStartedWithCompact(entries: ReadonlyArray<{ item?: unknown }>): boo
 
 export async function handleTurnBefore(
   event: PluginHookEvents["agent.turn.before"],
+  context: PluginHookContext,
 ): Promise<void> {
   if (event.agent.provider !== "antigravity") return;
   try {
+    const prev = readAgentState(event.agent.id);
     writeAgentState(event.agent.id, {
       background: event.agent.background,
+      sessionId: prev?.sessionId ?? null,
       updatedAt: Date.now(),
     });
+    const refreshed = await context.paseo.agents.ref(event.agent.id).refresh();
+    const agySessionId = extractAgySessionId(refreshed?.agent);
+    if (agySessionId && agySessionId !== prev?.sessionId) {
+      writeAgentState(event.agent.id, {
+        background: event.agent.background,
+        sessionId: agySessionId,
+        updatedAt: Date.now(),
+      });
+    }
   } catch (err) {
     console.error("[agy-auto-compact] writeAgentState failed:", err);
   }
@@ -100,6 +113,17 @@ export async function handleTurnAfter(
   if (!snap) return;
 
   const agySessionId = extractAgySessionId(snap);
+  if (agySessionId) {
+    try {
+      writeAgentState(event.agent.id, {
+        background: event.agent.background,
+        sessionId: agySessionId,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // ignore non-fatal agent state refresh errors
+    }
+  }
   const override =
     config.testOverride &&
     agySessionId &&

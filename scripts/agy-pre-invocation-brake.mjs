@@ -143,6 +143,31 @@ function readAgentState(agentId) {
   }
 }
 
+/**
+ * Top-level Paseo AGY conversations always start at step 0 with USER_EXPLICIT / USER_INPUT.
+ * AGY-internal subagents (invoke_subagent / swarm workers) inherit PASEO_AGENT_ID from their parent
+ * process, but their transcript starts with SYSTEM_SDK / SYSTEM_MESSAGE and Paseo's agent.turn.after
+ * never fires for their conversationId. Skip braking them so they are never left paused.
+ */
+function isInternalSubagentTranscript(transcriptPath) {
+  const fd = fs.openSync(transcriptPath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(8192);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead <= 0) return false;
+    const text = buf.toString("utf8", 0, bytesRead);
+    const nl = text.indexOf("\n");
+    const firstLine = (nl >= 0 ? text.slice(0, nl) : text).trim();
+    if (!firstLine) return false;
+    const row = JSON.parse(firstLine);
+    return row.type !== "USER_INPUT" && row.source !== "USER_EXPLICIT";
+  } catch {
+    return false;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function writeJsonAtomic(filePath, obj) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.tmp`;
@@ -196,6 +221,25 @@ async function main() {
   if (agentState?.background === true && !override?.allowBackground) {
     process.stdout.write("{}\n");
     return;
+  }
+
+  // Never brake AGY-internal subagents (invoke_subagent / swarm workers) that inherit PASEO_AGENT_ID:
+  // Paseo's agent.turn.after only observes the top-level Paseo agent's sessionId.
+  if (!override) {
+    if (agentState?.sessionId && agentState.sessionId !== conversationId) {
+      if (config.debug) {
+        logLine(`skip non-owner conv=${conversationId} owner=${agentState.sessionId}`);
+      }
+      process.stdout.write("{}\n");
+      return;
+    }
+    if (isInternalSubagentTranscript(transcriptPath)) {
+      if (config.debug) {
+        logLine(`skip internal subagent conv=${conversationId}`);
+      }
+      process.stdout.write("{}\n");
+      return;
+    }
   }
 
   let usage = null;
