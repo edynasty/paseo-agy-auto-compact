@@ -7,8 +7,8 @@ import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { PluginHookContext, PluginHookEvents, PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
-import { handleTurnAfter } from "../server/auto-compact";
-import { getBrakesDir, readBrakeMarker, readConfig, readCooldown, writeCooldown } from "../server/config";
+import { handleTurnAfter, handleTurnBefore } from "../server/auto-compact";
+import { getBrakesDir, readAgentState, readBrakeMarker, readConfig, readCooldown, writeCooldown } from "../server/config";
 import {
   getAutoCompactStatus,
   getInstalledHookScriptPath,
@@ -55,19 +55,33 @@ afterEach(() => {
 
 const markerPath = () => path.join(getBrakesDir(), `${sessionId}.json`);
 
-function runHook(step: number) {
-  const transcriptPath = path.join(tmp, "transcript.jsonl");
-  fs.writeFileSync(transcriptPath, `${JSON.stringify({
+function runHook(
+  step: number,
+  options?: {
+    conversationId?: string;
+    firstLine?: Record<string, unknown>;
+  },
+) {
+  const transcriptPath = path.join(tmp, `transcript-${options?.conversationId ?? sessionId}-${step}.jsonl`);
+  const rows: Record<string, unknown>[] = [];
+  if (options?.firstLine) rows.push(options.firstLine);
+  rows.push({
     type: "PLANNER_RESPONSE",
     step_index: step,
     input_tokens: 290_000,
-  })}\n`);
+  });
+  fs.writeFileSync(transcriptPath, `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
   const result = spawnSync(process.execPath, [
     fileURLToPath(new URL("../scripts/agy-pre-invocation-brake.mjs", import.meta.url)),
   ], {
     encoding: "utf8",
     env: { ...process.env, PASEO_AGENT_ID: event.agent.id },
-    input: JSON.stringify({ hookEventName: "PreInvocation", invocationNum: 1, conversationId: sessionId, transcriptPath }),
+    input: JSON.stringify({
+      hookEventName: "PreInvocation",
+      invocationNum: 1,
+      conversationId: options?.conversationId ?? sessionId,
+      transcriptPath,
+    }),
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
@@ -195,4 +209,30 @@ test("AGY hooks.json detection and installation use the named-group PreInvocatio
     if (prevGeminiDir === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGeminiDir;
   }
+});
+
+test("skips braking AGY-internal subagents inheriting PASEO_AGENT_ID via sessionId ownership", async () => {
+  await handleTurnBefore(
+    { agent: event.agent, turnId: "turn-before-1" } as PluginHookEvents["agent.turn.before"],
+    contextFor(async () => {}),
+  );
+  assert.equal(readAgentState(event.agent.id)?.sessionId, sessionId);
+
+  const subagentConvId = "agy-internal-subagent-conv";
+  assert.deepEqual(runHook(30, { conversationId: subagentConvId }), {});
+  assert.equal(readBrakeMarker(subagentConvId), null);
+
+  assert.equal(runHook(31, { conversationId: sessionId }).terminationBehavior, "terminate");
+});
+
+test("skips braking AGY-internal subagents by SYSTEM_SDK transcript header even before sessionId is stored", () => {
+  const subagentConvId = "agy-internal-subagent-first-turn";
+  assert.equal(readAgentState(event.agent.id), null);
+
+  const out = runHook(32, {
+    conversationId: subagentConvId,
+    firstLine: { step_index: 0, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE" },
+  });
+  assert.deepEqual(out, {});
+  assert.equal(readBrakeMarker(subagentConvId), null);
 });

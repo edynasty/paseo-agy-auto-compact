@@ -160,7 +160,11 @@ function isInternalSubagentTranscript(transcriptPath) {
     const firstLine = (nl >= 0 ? text.slice(0, nl) : text).trim();
     if (!firstLine) return false;
     const row = JSON.parse(firstLine);
-    return row.type !== "USER_INPUT" && row.source !== "USER_EXPLICIT";
+    return (
+      row.step_index === 0 &&
+      row.type === "SYSTEM_MESSAGE" &&
+      (row.source === "SYSTEM_SDK" || row.source === "SYSTEM")
+    );
   } catch {
     return false;
   } finally {
