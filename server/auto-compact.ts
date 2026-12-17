@@ -1,16 +1,23 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { PluginHookContext, PluginHookEvents } from "@getpaseo/plugin/server";
+import type {
+  PluginHookContext,
+  PluginHookEvents,
+  PluginHookPayload,
+  PluginHookResult,
+} from "@getpaseo/plugin/server";
 import { DEFAULT_RESUME_PROMPT, buildCompactCommand } from "../shared/settings";
 import {
   claimBrakeMarker,
   clearBrakeMarker,
+  clearBrakeMarkerByConversation,
+  mergeAgentState,
   readAgentState,
   readBrakeMarker,
   readConfig,
   readCooldown,
-  writeAgentState,
   writeCooldown,
 } from "./config";
+import { detectAgyVersion, isNativeOverrideSupported } from "./status";
 
 const compactInFlight = new Set<string>();
 
@@ -71,6 +78,52 @@ function turnStartedWithCompact(entries: ReadonlyArray<{ item?: unknown }>): boo
   return false;
 }
 
+export async function handleAgentOpenBefore({
+  request,
+}: PluginHookPayload<"agent.open.before">): Promise<PluginHookResult<"agent.open.before">> {
+  if (request.provider !== "antigravity") return;
+  if (request.purpose === "history") return;
+
+  const config = readConfig();
+  if (!config.enabled || !config.nativeAutoCompact) {
+    try {
+      mergeAgentState(request.agentId, {
+        background: request.background,
+        nativeThresholdTokens: null,
+      });
+    } catch (err) {
+      console.error("[agy-auto-compact] mergeAgentState failed:", err);
+    }
+    return;
+  }
+
+  const agyVersion = detectAgyVersion();
+  const nativeSupported = isNativeOverrideSupported(agyVersion);
+  const nativeThresholdTokens = nativeSupported ? config.thresholdTokens : null;
+
+  try {
+    mergeAgentState(request.agentId, {
+      background: request.background,
+      nativeThresholdTokens,
+    });
+  } catch (err) {
+    console.error("[agy-auto-compact] mergeAgentState failed:", err);
+  }
+
+  const overrideValue = String(config.thresholdTokens);
+  console.log(
+    `[agy-auto-compact] Injecting AGY_CLI_AUTO_COMPACT_OVERRIDE=${overrideValue} for agent=${request.agentId} reason=${request.reason} (agy=${agyVersion ?? "unknown"}, supported=${nativeSupported})`,
+  );
+
+  return {
+    ...request,
+    env: {
+      ...request.env,
+      AGY_CLI_AUTO_COMPACT_OVERRIDE: overrideValue,
+    },
+  };
+}
+
 export async function handleTurnBefore(
   event: PluginHookEvents["agent.turn.before"],
   context: PluginHookContext,
@@ -78,22 +131,19 @@ export async function handleTurnBefore(
   if (event.agent.provider !== "antigravity") return;
   try {
     const prev = readAgentState(event.agent.id);
-    writeAgentState(event.agent.id, {
+    mergeAgentState(event.agent.id, {
       background: event.agent.background,
-      sessionId: prev?.sessionId ?? null,
-      updatedAt: Date.now(),
     });
     const refreshed = await context.paseo.agents.ref(event.agent.id).refresh();
     const agySessionId = extractAgySessionId(refreshed?.agent);
     if (agySessionId && agySessionId !== prev?.sessionId) {
-      writeAgentState(event.agent.id, {
+      mergeAgentState(event.agent.id, {
         background: event.agent.background,
         sessionId: agySessionId,
-        updatedAt: Date.now(),
       });
     }
   } catch (err) {
-    console.error("[agy-auto-compact] writeAgentState failed:", err);
+    console.error("[agy-auto-compact] mergeAgentState failed:", err);
   }
 }
 
@@ -102,7 +152,17 @@ export async function handleTurnAfter(
   context: PluginHookContext,
 ): Promise<void> {
   if (event.agent.provider !== "antigravity") return;
-  if (event.outcome.kind === "canceled") return;
+  if (event.outcome.kind === "canceled") {
+    const prev = readAgentState(event.agent.id);
+    if (prev?.sessionId) {
+      try {
+        clearBrakeMarkerByConversation(prev.sessionId);
+      } catch {
+        // ignore cleanup failure on canceled turn
+      }
+    }
+    return;
+  }
 
   const config = readConfig();
   if (!config.enabled) return;
@@ -115,10 +175,9 @@ export async function handleTurnAfter(
   const agySessionId = extractAgySessionId(snap);
   if (agySessionId) {
     try {
-      writeAgentState(event.agent.id, {
+      mergeAgentState(event.agent.id, {
         background: event.agent.background,
         sessionId: agySessionId,
-        updatedAt: Date.now(),
       });
     } catch {
       // ignore non-fatal agent state refresh errors

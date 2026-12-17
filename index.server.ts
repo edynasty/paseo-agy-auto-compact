@@ -1,7 +1,14 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { autoCompactSettings, getStatusRpc, installHookRpc } from "./shared/settings";
-import { handleTurnAfter, handleTurnBefore } from "./server/auto-compact";
-import { ensureDataDirs, getConfigPath, readConfig, setBrakeHookActive, syncSettingsToConfig } from "./server/config";
+import { handleAgentOpenBefore, handleTurnAfter, handleTurnBefore } from "./server/auto-compact";
+import {
+  ensureDataDirs,
+  getConfigPath,
+  pruneStaleDataFiles,
+  readConfig,
+  setBrakeHookActive,
+  syncSettingsToConfig,
+} from "./server/config";
 import {
   getAutoCompactStatus,
   installAutoCompactHook,
@@ -10,6 +17,7 @@ import {
 
 export default function contribute(server: PluginServerContext) {
   ensureDataDirs();
+  pruneStaleDataFiles();
   syncInstalledHookScript();
   const settings = server.registerSettings(autoCompactSettings);
 
@@ -24,7 +32,7 @@ export default function contribute(server: PluginServerContext) {
     if (next.status === "ready") {
       syncSettingsToConfig(next.values);
       console.log(
-        `[agy-auto-compact] Settings updated (enabled=${next.values.enabled}, thresholdTokens=${next.values.thresholdTokens}, midTurnBrake=${next.values.midTurnBrake}, endOfTurnCompact=${next.values.endOfTurnCompact})`,
+        `[agy-auto-compact] Settings updated (enabled=${next.values.enabled}, thresholdTokens=${next.values.thresholdTokens}, nativeAutoCompact=${next.values.nativeAutoCompact}, midTurnBrake=${next.values.midTurnBrake}, endOfTurnCompact=${next.values.endOfTurnCompact})`,
       );
     }
   });
@@ -34,15 +42,17 @@ export default function contribute(server: PluginServerContext) {
 
   const cfg = readConfig();
   console.log(
-    `[agy-auto-compact] Loaded (enabled=${cfg.enabled}, thresholdTokens=${cfg.thresholdTokens}, midTurnBrake=${cfg.midTurnBrake}, config=${getConfigPath()})`,
+    `[agy-auto-compact] Loaded (enabled=${cfg.enabled}, thresholdTokens=${cfg.thresholdTokens}, nativeAutoCompact=${cfg.nativeAutoCompact}, midTurnBrake=${cfg.midTurnBrake}, config=${getConfigPath()})`,
   );
 
+  const removeOpenBefore = server.addHook("agent.open.before", handleAgentOpenBefore);
   const removeTurnBefore = server.addHook("agent.turn.before", handleTurnBefore);
   const removeTurnAfter = server.addHook("agent.turn.after", handleTurnAfter);
   setBrakeHookActive(true);
   return () => {
     setBrakeHookActive(false);
     removeSettingsSub();
+    removeOpenBefore();
     removeTurnBefore();
     removeTurnAfter();
   };

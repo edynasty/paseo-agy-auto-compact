@@ -1,10 +1,10 @@
 {
   "name": "paseo-agy-auto-compact",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "license": "MIT",
   "author": "edynasty",
-  "description": "Automatically compacts Antigravity (AGY) context at a configurable token threshold with mid-turn brake-and-resume and end-of-turn fallback.",
+  "description": "Sets a configurable Antigravity (AGY) auto-compaction threshold in Paseo, with native compaction and optional fallback strategies.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/edynasty/paseo-agy-auto-compact.git"

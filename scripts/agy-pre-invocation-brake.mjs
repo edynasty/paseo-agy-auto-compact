@@ -15,15 +15,34 @@ const LOG_PATH = path.join(DATA_DIR, "hook.log");
 const DEFAULT_CONFIG = {
   enabled: true,
   thresholdTokens: 272000,
+  nativeAutoCompact: true,
   midTurnBrake: true,
   cooldownMs: 90_000,
   debug: false,
   testOverride: null,
 };
 
+const MAX_STDIN_BYTES = 256 * 1024;
+const MAX_LOG_BYTES = 512 * 1024;
+const KEEP_LOG_LINES = 500;
+const NATIVE_SAFETY_HEADROOM_TOKENS = 32_000;
+const UNCONSUMED_BRAKE_COOLDOWN_MS = 15_000;
+
 function logLine(msg) {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+    try {
+      const stat = fs.statSync(LOG_PATH);
+      if (stat.size > MAX_LOG_BYTES) {
+        const lines = fs.readFileSync(LOG_PATH, "utf8").split("\n").filter(Boolean);
+        const trimmed = lines.slice(-KEEP_LOG_LINES).join("\n");
+        const tmp = `${LOG_PATH}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, trimmed ? `${trimmed}\n` : "", "utf8");
+        fs.renameSync(tmp, LOG_PATH);
+      }
+    } catch {
+      // ignore missing log or rotation failure
+    }
     fs.appendFileSync(LOG_PATH, `${new Date().toISOString()} ${msg}\n`, "utf8");
   } catch {
     // ignore logging failure
@@ -46,15 +65,22 @@ function safeId(id) {
 function readStdinJson(timeoutMs = 800) {
   return new Promise((resolve) => {
     const chunks = [];
+    let totalBytes = 0;
     let settled = false;
+    const ignoreLateError = () => {};
     const finish = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       process.stdin.off("data", onData);
       process.stdin.off("end", finish);
+      process.stdin.off("close", finish);
       process.stdin.off("error", finish);
+      process.stdin.on("error", ignoreLateError);
       process.stdin.pause();
+      if (typeof process.stdin.unref === "function") {
+        process.stdin.unref();
+      }
       const text = Buffer.concat(chunks).toString("utf8").trim();
       if (!text) return resolve(null);
       try {
@@ -64,7 +90,21 @@ function readStdinJson(timeoutMs = 800) {
       }
     };
     const onData = (buf) => {
-      chunks.push(typeof buf === "string" ? Buffer.from(buf, "utf8") : buf);
+      if (settled) return;
+      const chunk = typeof buf === "string" ? Buffer.from(buf, "utf8") : buf;
+      const remaining = MAX_STDIN_BYTES - totalBytes;
+      if (remaining <= 0) {
+        finish();
+        return;
+      }
+      if (chunk.length > remaining) {
+        chunks.push(chunk.subarray(0, remaining));
+        totalBytes += remaining;
+        finish();
+        return;
+      }
+      chunks.push(chunk);
+      totalBytes += chunk.length;
       const text = Buffer.concat(chunks).toString("utf8").trim();
       if (text.startsWith("{") && text.endsWith("}")) {
         try {
@@ -76,8 +116,10 @@ function readStdinJson(timeoutMs = 800) {
       }
     };
     const timer = setTimeout(finish, timeoutMs);
+    timer.unref();
     process.stdin.on("data", onData);
     process.stdin.on("end", finish);
+    process.stdin.on("close", finish);
     process.stdin.on("error", finish);
   });
 }
@@ -262,21 +304,37 @@ async function main() {
 
   const threshold = Number(override ? override.thresholdTokens : config.thresholdTokens);
 
+  // When Paseo injected native AGY_CLI_AUTO_COMPACT_OVERRIDE for a supported AGY >= 1.5.32 session
+  // at or below the active threshold, defer to seamless native compaction with a +32K safety net
+  // instead of braking at the same threshold.
+  const nativeThreshold =
+    !override &&
+    config.nativeAutoCompact !== false &&
+    typeof agentState?.nativeThresholdTokens === "number" &&
+    agentState.nativeThresholdTokens > 0
+      ? agentState.nativeThresholdTokens
+      : null;
+  const effectiveThreshold =
+    nativeThreshold !== null && nativeThreshold <= threshold
+      ? nativeThreshold + NATIVE_SAFETY_HEADROOM_TOKENS
+      : threshold;
+
   if (config.debug) {
     logLine(
-      `check conv=${conversationId} inv=${invocationNum} step=${usage.stepIndex} used=${usage.usedTokens} threshold=${threshold}`,
+      `check conv=${conversationId} inv=${invocationNum} step=${usage.stepIndex} used=${usage.usedTokens} threshold=${threshold} effective=${effectiveThreshold} native=${nativeThreshold ?? "off"}`,
     );
   }
 
-  if (usage.usedTokens < threshold) {
+  if (usage.usedTokens < effectiveThreshold) {
     process.stdout.write("{}\n");
     return;
   }
 
   const cooldown = readCooldown(conversationId);
   const now = Date.now();
+  const unconsumedBrakeCooldownMs = Math.min(UNCONSUMED_BRAKE_COOLDOWN_MS, config.cooldownMs);
   if (
-    (cooldown.lastBrakeAt && now - cooldown.lastBrakeAt < config.cooldownMs) ||
+    (cooldown.lastBrakeAt && now - cooldown.lastBrakeAt < unconsumedBrakeCooldownMs) ||
     (cooldown.lastCompactSentAt && now - cooldown.lastCompactSentAt < config.cooldownMs) ||
     (typeof cooldown.lastBrakeStepIndex === "number" &&
       cooldown.lastBrakeStepIndex === usage.stepIndex)
@@ -292,7 +350,7 @@ async function main() {
   writeJsonAtomic(path.join(BRAKES_DIR, `${safeId(conversationId)}.json`), {
     conversationId,
     usedTokens: usage.usedTokens,
-    thresholdTokens: threshold,
+    thresholdTokens: effectiveThreshold,
     stepIndex: usage.stepIndex,
     invocationNum,
     timestamp: now,
@@ -304,14 +362,14 @@ async function main() {
   });
 
   logLine(
-    `BRAKE conv=${conversationId} inv=${invocationNum} step=${usage.stepIndex} used=${usage.usedTokens} >= ${threshold}`,
+    `BRAKE conv=${conversationId} inv=${invocationNum} step=${usage.stepIndex} used=${usage.usedTokens} >= ${effectiveThreshold}`,
   );
 
   const out = {
     injectSteps: [
       {
         systemMessage: {
-          systemMessage: `[paseo-agy-auto-compact] Context reached ${usage.usedTokens.toLocaleString("en-US")} tokens (>= ${threshold.toLocaleString("en-US")}); pausing safely between steps for automatic /compact and resume.`,
+          systemMessage: `[paseo-agy-auto-compact] Context reached ${usage.usedTokens.toLocaleString("en-US")} tokens (>= ${effectiveThreshold.toLocaleString("en-US")}); pausing safely between steps for automatic /compact and resume.`,
         },
       },
     ],

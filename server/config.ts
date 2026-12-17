@@ -12,6 +12,7 @@ export interface TestOverrideConfig {
 export interface AutoCompactConfig {
   enabled: boolean;
   thresholdTokens: number;
+  nativeAutoCompact: boolean;
   midTurnBrake: boolean;
   endOfTurnCompact: boolean;
   cooldownMs: number;
@@ -41,6 +42,7 @@ export interface CooldownState {
 export const DEFAULT_CONFIG: AutoCompactConfig = {
   enabled: true,
   thresholdTokens: DEFAULT_THRESHOLD_TOKENS,
+  nativeAutoCompact: true,
   midTurnBrake: true,
   endOfTurnCompact: true,
   cooldownMs: 90_000,
@@ -53,6 +55,7 @@ export const DEFAULT_CONFIG: AutoCompactConfig = {
 export interface AgentState {
   background: boolean;
   sessionId?: string | null;
+  nativeThresholdTokens?: number | null;
   updatedAt: number;
 }
 
@@ -114,11 +117,17 @@ function safeId(id: string): string {
 }
 
 export function readBrakeMarker(conversationId: string, maxAgeMs = 120_000): BrakeMarker | null {
+  const markerPath = path.join(getBrakesDir(), `${safeId(conversationId)}.json`);
   try {
-    const markerPath = path.join(getBrakesDir(), `${safeId(conversationId)}.json`);
     const marker = JSON.parse(fs.readFileSync(markerPath, "utf8")) as BrakeMarker;
     if (!marker || typeof marker.timestamp !== "number") return null;
-    return Date.now() - marker.timestamp <= maxAgeMs ? marker : null;
+    if (Date.now() - marker.timestamp <= maxAgeMs) {
+      return marker;
+    }
+    if (Number.isFinite(maxAgeMs)) {
+      fs.rmSync(markerPath, { force: true });
+    }
+    return null;
   } catch {
     return null;
   }
@@ -142,6 +151,10 @@ export function clearBrakeMarker(conversationId: string, marker: BrakeMarker): v
   if (current?.timestamp === marker.timestamp && current.stepIndex === marker.stepIndex) {
     fs.rmSync(path.join(getBrakesDir(), `${safeId(conversationId)}.json`), { force: true });
   }
+}
+
+export function clearBrakeMarkerByConversation(conversationId: string): void {
+  fs.rmSync(path.join(getBrakesDir(), `${safeId(conversationId)}.json`), { force: true });
 }
 
 export function readCooldown(conversationId: string): CooldownState {
@@ -180,12 +193,68 @@ export function writeAgentState(agentId: string, state: AgentState): void {
   fs.renameSync(tmpPath, filePath);
 }
 
+export function mergeAgentState(
+  agentId: string,
+  patch: Partial<AgentState>,
+): AgentState {
+  const prev = readAgentState(agentId);
+  const next: AgentState = {
+    background: patch.background ?? prev?.background ?? false,
+    sessionId: patch.sessionId !== undefined ? patch.sessionId : (prev?.sessionId ?? null),
+    nativeThresholdTokens:
+      patch.nativeThresholdTokens !== undefined
+        ? patch.nativeThresholdTokens
+        : (prev?.nativeThresholdTokens ?? null),
+    updatedAt: patch.updatedAt ?? Date.now(),
+  };
+  writeAgentState(agentId, next);
+  return next;
+}
+
+export function pruneStaleDataFiles(options?: {
+  stateMaxAgeMs?: number;
+  brakeMaxAgeMs?: number;
+  tmpMaxAgeMs?: number;
+}): void {
+  const now = Date.now();
+  const stateMaxAgeMs = options?.stateMaxAgeMs ?? 14 * 24 * 60 * 60 * 1000;
+  const brakeMaxAgeMs = options?.brakeMaxAgeMs ?? 10 * 60 * 1000;
+  const tmpMaxAgeMs = options?.tmpMaxAgeMs ?? 10 * 60 * 1000;
+
+  const pruneDir = (dir: string, maxAgeMs: number, filter: (name: string) => boolean) => {
+    try {
+      for (const file of fs.readdirSync(dir)) {
+        if (!filter(file)) continue;
+        const full = path.join(dir, file);
+        try {
+          const stat = fs.statSync(full);
+          if (stat.isFile() && now - stat.mtimeMs > maxAgeMs) {
+            fs.rmSync(full, { force: true });
+          }
+        } catch {
+          // ignore per-file race
+        }
+      }
+    } catch {
+      // ignore missing dir
+    }
+  };
+
+  pruneDir(getAgentsDir(), stateMaxAgeMs, (name) => name.endsWith(".json"));
+  pruneDir(getCooldownDir(), stateMaxAgeMs, (name) => name.endsWith(".json"));
+  pruneDir(getBrakesDir(), brakeMaxAgeMs, (name) => name.endsWith(".json"));
+  for (const dir of [getDataDir(), getAgentsDir(), getCooldownDir(), getBrakesDir()]) {
+    pruneDir(dir, tmpMaxAgeMs, (name) => name.endsWith(".tmp"));
+  }
+}
+
 export function syncSettingsToConfig(values: AutoCompactSettingsValues): AutoCompactConfig {
   ensureDataDirs();
   const existing = readConfig();
   const next: AutoCompactConfig = {
     enabled: values.enabled,
     thresholdTokens: values.thresholdTokens,
+    nativeAutoCompact: values.nativeAutoCompact,
     midTurnBrake: values.midTurnBrake,
     endOfTurnCompact: values.endOfTurnCompact,
     cooldownMs: values.cooldownMs,

@@ -5,17 +5,39 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { PluginHookContext, PluginHookEvents, PluginServerContext } from "@getpaseo/plugin/server";
+import type {
+  PluginHookContext,
+  PluginHookEvents,
+  PluginHookPayload,
+  PluginServerContext,
+} from "@getpaseo/plugin/server";
 import contribute from "../index.server";
-import { handleTurnAfter, handleTurnBefore } from "../server/auto-compact";
-import { getBrakesDir, readAgentState, readBrakeMarker, readConfig, readCooldown, writeCooldown } from "../server/config";
+import { handleAgentOpenBefore, handleTurnAfter, handleTurnBefore } from "../server/auto-compact";
+import {
+  getAgentsDir,
+  getBrakesDir,
+  getCooldownDir,
+  pruneStaleDataFiles,
+  readAgentState,
+  readBrakeMarker,
+  readConfig,
+  readCooldown,
+  syncSettingsToConfig,
+  writeCooldown,
+} from "../server/config";
 import {
   getAutoCompactStatus,
   getInstalledHookScriptPath,
   hasAutoCompactHook,
   installAutoCompactHook,
+  isNativeOverrideSupported,
 } from "../server/status";
-import { buildCompactCommand, DEFAULT_RESUME_PROMPT, parseThresholdInput } from "../shared/settings";
+import {
+  buildCompactCommand,
+  DEFAULT_RESUME_PROMPT,
+  MINIMAL_RESUME_PROMPT,
+  parseThresholdInput,
+} from "../shared/settings";
 
 const sessionId = "compact-test-session";
 const event = {
@@ -60,6 +82,7 @@ function runHook(
   options?: {
     conversationId?: string;
     firstLine?: Record<string, unknown>;
+    inputTokens?: number;
   },
 ) {
   const transcriptPath = path.join(tmp, `transcript-${options?.conversationId ?? sessionId}-${step}.jsonl`);
@@ -68,7 +91,7 @@ function runHook(
   rows.push({
     type: "PLANNER_RESPONSE",
     step_index: step,
-    input_tokens: 290_000,
+    input_tokens: options?.inputTokens ?? 290_000,
   });
   fs.writeFileSync(transcriptPath, `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
   const result = spawnSync(process.execPath, [
@@ -235,4 +258,211 @@ test("skips braking AGY-internal subagents by SYSTEM_SDK transcript header even 
   });
   assert.deepEqual(out, {});
   assert.equal(readBrakeMarker(subagentConvId), null);
+});
+
+test("isNativeOverrideSupported checks AGY >= 1.5.32 semver threshold", () => {
+  assert.equal(isNativeOverrideSupported("1.5.31"), false);
+  assert.equal(isNativeOverrideSupported("1.5.32"), true);
+  assert.equal(isNativeOverrideSupported("1.5.40-beta.1"), true);
+  assert.equal(isNativeOverrideSupported("1.6.0"), true);
+  assert.equal(isNativeOverrideSupported("2.0.0"), true);
+  assert.equal(isNativeOverrideSupported(null), false);
+  assert.equal(MINIMAL_RESUME_PROMPT, "/compact Continue the current task.");
+});
+
+test("agent.open.before injects AGY_CLI_AUTO_COMPACT_OVERRIDE on AGY >= 1.5.32 and brake defers with +32K headroom unless lowered", async () => {
+  const prevOverride = process.env.PASEO_AGY_VERSION_OVERRIDE;
+  process.env.PASEO_AGY_VERSION_OVERRIDE = "1.5.32";
+  try {
+    const openInput = {
+      request: {
+        agentId: event.agent.id,
+        workspaceId: "ws-1",
+        provider: "antigravity",
+        cwd: tmp,
+        reason: "create",
+        purpose: "interactive",
+        title: null,
+        background: false,
+        labels: {},
+        metadata: {},
+        tools: [],
+        env: { EXISTING_FLAG: "1" },
+        mcpServers: {},
+      },
+    } as PluginHookPayload<"agent.open.before">;
+
+    const res = await handleAgentOpenBefore(openInput);
+    assert.ok(res);
+    assert.equal(res.env.EXISTING_FLAG, "1");
+    assert.equal(res.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, "272000");
+    assert.equal(readAgentState(event.agent.id)?.nativeThresholdTokens, 272_000);
+
+    // handleTurnBefore must preserve nativeThresholdTokens when recording sessionId
+    await handleTurnBefore(
+      { agent: event.agent, turnId: "turn-native-1" } as PluginHookEvents["agent.turn.before"],
+      contextFor(async () => {}),
+    );
+    assert.equal(readAgentState(event.agent.id)?.nativeThresholdTokens, 272_000);
+    assert.equal(readAgentState(event.agent.id)?.sessionId, sessionId);
+
+    // At 290K (< 272K + 32K = 304K), brake hook defers to native seamless compaction
+    assert.deepEqual(runHook(40, { inputTokens: 290_000 }), {});
+    assert.equal(readBrakeMarker(sessionId), null);
+
+    // At 305K (>= 304K), brake hook engages as a safety net
+    assert.equal(runHook(41, { inputTokens: 305_000 }).terminationBehavior, "terminate");
+
+    // If user lowers threshold mid-session below nativeThresholdTokens (200K < 272K), brake engages immediately
+    writeCooldown(sessionId, { lastBrakeAt: Date.now() - 20_000, lastBrakeStepIndex: 41 });
+    syncSettingsToConfig({ ...readConfig(), thresholdTokens: 200_000 });
+    assert.equal(runHook(42, { inputTokens: 210_000 }).terminationBehavior, "terminate");
+  } finally {
+    if (prevOverride === undefined) delete process.env.PASEO_AGY_VERSION_OVERRIDE;
+    else process.env.PASEO_AGY_VERSION_OVERRIDE = prevOverride;
+  }
+});
+
+test("agent.open.before falls back to immediate braking on AGY < 1.5.32 and skips non-interactive or disabled opens", async () => {
+  const prevOverride = process.env.PASEO_AGY_VERSION_OVERRIDE;
+  process.env.PASEO_AGY_VERSION_OVERRIDE = "1.5.31";
+  try {
+    const baseRequest = {
+      agentId: event.agent.id,
+      workspaceId: "ws-1",
+      provider: "antigravity",
+      cwd: tmp,
+      reason: "resume" as const,
+      purpose: "interactive" as const,
+      title: null,
+      background: false,
+      labels: {},
+      metadata: {},
+      tools: [],
+      env: {},
+      mcpServers: {},
+    };
+
+    const olderRes = await handleAgentOpenBefore({ request: baseRequest });
+    assert.equal(olderRes?.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, "272000");
+    assert.equal(readAgentState(event.agent.id)?.nativeThresholdTokens, null);
+    assert.equal(runHook(50, { inputTokens: 290_000 }).terminationBehavior, "terminate");
+
+    const historyRes = await handleAgentOpenBefore({
+      request: { ...baseRequest, purpose: "history" },
+    });
+    assert.equal(historyRes, undefined);
+
+    const otherProviderRes = await handleAgentOpenBefore({
+      request: { ...baseRequest, provider: "claude" },
+    });
+    assert.equal(otherProviderRes, undefined);
+
+    syncSettingsToConfig({ ...readConfig(), nativeAutoCompact: false });
+    const disabledRes = await handleAgentOpenBefore({ request: baseRequest });
+    assert.equal(disabledRes, undefined);
+  } finally {
+    if (prevOverride === undefined) delete process.env.PASEO_AGY_VERSION_OVERRIDE;
+    else process.env.PASEO_AGY_VERSION_OVERRIDE = prevOverride;
+  }
+});
+
+test("unconsumed brake uses short 15s cooldown while completed compact keeps full 90s cooldown", () => {
+  // 5s after unconsumed brake: still blocked
+  writeCooldown(sessionId, { lastBrakeAt: Date.now() - 5_000, lastBrakeStepIndex: 60 });
+  assert.deepEqual(runHook(61, { inputTokens: 295_000 }), {});
+
+  // 20s after unconsumed brake (no lastCompactSentAt): allowed on a newer step
+  writeCooldown(sessionId, { lastBrakeAt: Date.now() - 20_000, lastBrakeStepIndex: 60 });
+  assert.equal(runHook(62, { inputTokens: 295_000 }).terminationBehavior, "terminate");
+
+  // 20s after an actual /compact send: blocked by full 90s cooldownMs
+  writeCooldown(sessionId, {
+    lastBrakeAt: Date.now() - 25_000,
+    lastCompactSentAt: Date.now() - 20_000,
+    lastBrakeStepIndex: 62,
+  });
+  assert.deepEqual(runHook(63, { inputTokens: 295_000 }), {});
+});
+
+test("canceled turn clears pending brake marker and expired markers are deleted on read", async () => {
+  await handleTurnBefore(
+    { agent: event.agent, turnId: "turn-cancel-1" } as PluginHookEvents["agent.turn.before"],
+    contextFor(async () => {}),
+  );
+  assert.equal(runHook(70).terminationBehavior, "terminate");
+  assert.ok(fs.existsSync(markerPath()));
+
+  await handleTurnAfter(
+    {
+      ...event,
+      outcome: { kind: "canceled", reason: "user_stopped" },
+    } as PluginHookEvents["agent.turn.after"],
+    contextFor(async () => {
+      throw new Error("should not send on canceled turn");
+    }),
+  );
+  assert.equal(fs.existsSync(markerPath()), false);
+
+  // Expired marker file is deleted when readBrakeMarker evaluates it
+  fs.writeFileSync(
+    markerPath(),
+    JSON.stringify({
+      conversationId: sessionId,
+      usedTokens: 290_000,
+      thresholdTokens: 272_000,
+      stepIndex: 71,
+      invocationNum: 1,
+      timestamp: Date.now() - 300_000,
+    }),
+  );
+  assert.equal(readBrakeMarker(sessionId), null);
+  assert.equal(fs.existsSync(markerPath()), false);
+});
+
+test("pruneStaleDataFiles cleans expired state and temp files while keeping fresh files", () => {
+  const oldAgent = path.join(getAgentsDir(), "old-agent.json");
+  const freshAgent = path.join(getAgentsDir(), "fresh-agent.json");
+  const oldCooldown = path.join(getCooldownDir(), "old-conv.json");
+  const oldBrake = path.join(getBrakesDir(), "old-brake.json");
+  const oldTmp = path.join(getAgentsDir(), "orphan.123.tmp");
+  for (const p of [oldAgent, freshAgent, oldCooldown, oldBrake, oldTmp]) {
+    fs.writeFileSync(p, "{}\n");
+  }
+  const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+  for (const p of [oldAgent, oldCooldown, oldBrake, oldTmp]) {
+    fs.utimesSync(p, twentyDaysAgo, twentyDaysAgo);
+  }
+
+  pruneStaleDataFiles();
+
+  assert.equal(fs.existsSync(oldAgent), false);
+  assert.equal(fs.existsSync(oldCooldown), false);
+  assert.equal(fs.existsSync(oldBrake), false);
+  assert.equal(fs.existsSync(oldTmp), false);
+  assert.equal(fs.existsSync(freshAgent), true);
+});
+
+test("installAutoCompactHook preserves symlinked hooks.json when updating", async () => {
+  const prevGeminiDir = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const geminiDir = path.join(tmp, ".gemini-symlink");
+  const sharedDir = path.join(tmp, "shared-config");
+  fs.mkdirSync(path.join(geminiDir, "config"), { recursive: true });
+  fs.mkdirSync(sharedDir, { recursive: true });
+  const realHooks = path.join(sharedDir, "hooks.json");
+  const linkHooks = path.join(geminiDir, "config", "hooks.json");
+  fs.writeFileSync(realHooks, "{}\n", "utf8");
+  fs.symlinkSync(realHooks, linkHooks);
+  process.env.ANTIGRAVITY_GEMINI_DIR = geminiDir;
+  try {
+    const installed = await installAutoCompactHook();
+    assert.equal(installed.hookInstalled, true);
+    assert.equal(installed.code, "installed");
+    assert.equal(fs.lstatSync(linkHooks).isSymbolicLink(), true);
+    const parsed = JSON.parse(fs.readFileSync(realHooks, "utf8")) as Record<string, unknown>;
+    assert.equal(hasAutoCompactHook(parsed), true);
+  } finally {
+    if (prevGeminiDir === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
+    else process.env.ANTIGRAVITY_GEMINI_DIR = prevGeminiDir;
+  }
 });

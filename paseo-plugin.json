@@ -1,7 +1,7 @@
 {
   "id": "paseo-agy-auto-compact",
   "name": "AGY Auto Compact",
-  "description": "Automatically compacts Antigravity (AGY) context at a configurable token threshold with mid-turn brake-and-resume and end-of-turn fallback.",
+  "description": "Sets a configurable Antigravity (AGY) auto-compaction threshold in Paseo, with native compaction and optional fallback strategies.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot.png"
@@ -9,7 +9,7 @@
   "translations": {
     "zh-CN": {
       "name": "AGY 自动压缩",
-      "description": "在可配置的上下文阈值自动触发 Antigravity (AGY) 原生 /compact，支持长任务中途安全刹车续跑与回合末兜底压缩。"
+      "description": "在 Paseo 中为 Antigravity (AGY) 配置自动压缩阈值，支持原生压缩、中途刹车续跑和回合末兜底。"
     }
   },
   "requirements": {

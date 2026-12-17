@@ -1,18 +1,20 @@
 # AGY Auto Compact (`paseo-agy-auto-compact`)
 
-A Paseo plugin that automatically triggers Antigravity (AGY) native `/compact` at a configurable token threshold, combining **mid-turn brake & auto-resume** with **end-of-turn fallback compaction**.
+A Paseo plugin for setting the Antigravity (AGY) auto-compaction threshold. AGY 1.5.32+ can compact within the same turn; optional fallback strategies support older versions and live threshold changes.
 
 ## Features
 
 - **Composer quick control**: Inline threshold selector on Antigravity sessions (`128K`, `200K`, `250K`, `272K`, `400K`, `512K`, custom value, or pause).
 - **Full settings screen**: Configure thresholds (`50K` to `1M`), trigger strategies, anti-loop cooldown, and separate multi-line prompts for mid-turn resume vs. end-of-turn compaction.
-- **272K default threshold**: Chosen to maintain reasoning quality and response speed before long-context degradation and latency slowdowns (not tied to a 272K pricing tier—Gemini 4 Neon does not raise price at 272K).
+- **272K default threshold**: Change or pause it from the composer, or set a custom threshold in the plugin settings.
 - **Bilingual UI (i18n)**: Built-in English (`en`) and Simplified Chinese (`zh-CN`) translations via Paseo's runtime translation API.
 - **Zero runtime dependencies**: Uses only Paseo host modules and Node.js built-ins; no build step required.
 
 ## How It Works
 
-Antigravity CLI's default auto-compaction triggers close to its 1M token window limit. This plugin coordinates an AGY `PreInvocation` hook with Paseo's `agent.turn.after` lifecycle hook:
+The default native mode sets `AGY_CLI_AUTO_COMPACT_OVERRIDE` when Paseo opens or reopens an AGY session. With AGY 1.5.32 or later, this lets AGY compact without stopping the turn or adding a `/compact` message. Changes to the native threshold, including disabling the override, take effect the next time the AGY process starts.
+
+With the optional `PreInvocation` hook installed, the fallback works at the active threshold on older AGY versions or when the user lowers the threshold below the launch value. When native mode already covers the threshold, the brake waits for 32K additional tokens. The fallback path is:
 
 ```text
 [AGY Multi-Step Turn]
@@ -47,10 +49,10 @@ Antigravity CLI's default auto-compaction triggers close to its 1M token window 
 
 ## Installation
 
-Install from the Paseo plugin registry (once published):
+Install from the Paseo plugin registry:
 
 ```bash
-paseo plugin add edynasty/paseo-agy-auto-compact
+paseo plugin add edynasty/agy-auto-compact
 ```
 
 Or install directly from GitHub:
@@ -59,7 +61,7 @@ Or install directly from GitHub:
 paseo plugin add git:edynasty/paseo-agy-auto-compact
 ```
 
-After installation, open **Settings > Plugins > AGY Auto Compact > Context limits** and click **Install hook** to register the AGY `PreInvocation` hook in `~/.gemini/config/hooks.json`.
+Use Paseo 0.18.2 or later. Native mode does not need an AGY hook. To enable mid-turn braking as a fallback, open **Settings > Plugins > AGY Auto Compact > Context limits** and click **Install hook**.
 
 ## Settings
 
@@ -67,6 +69,7 @@ After installation, open **Settings > Plugins > AGY Auto Compact > Context limit
 | --- | --- | --- |
 | `enabled` | `true` | Master toggle for automatic compaction. |
 | `thresholdTokens` | `272000` | Context threshold (`50,000` – `1,000,000`). |
+| `nativeAutoCompact` | `true` | Set the AGY native threshold at session launch (AGY 1.5.32+). |
 | `midTurnBrake` | `true` | Safely stop between tool steps when mid-turn usage crosses the threshold, then compact and resume. |
 | `endOfTurnCompact` | `true` | Send `/compact` after a normal turn finishes above the threshold. |
 | `cooldownMs` | `90000` | Per-session anti-loop cooldown (`10s` – `10m`, UI presets `30s` – `5m`). |

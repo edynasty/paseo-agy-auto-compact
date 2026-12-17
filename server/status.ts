@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,78 @@ import {
 
 const HOOK_GROUP_NAME = "paseo-agy-auto-compact";
 const HOOK_SCRIPT_BASENAME = "agy-pre-invocation-brake.mjs";
+const AGY_VERSION_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEMVER_RE = /\b(\d+\.\d+\.\d+(?:[-+][^\s]+)?)\b/;
+
+let cachedAgyVersion: string | null | undefined;
+let cachedAgyVersionAt = 0;
+
+export function parseAgyVersion(raw: string): string | null {
+  const match = SEMVER_RE.exec(String(raw || "").trim());
+  return match ? match[1] : null;
+}
+
+/**
+ * Antigravity CLI v1.5.32 fixed `agy acp` ignoring `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
+ */
+export function isNativeOverrideSupported(version: string | null): boolean {
+  if (!version) return false;
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 32)));
+}
+
+export function detectAgyVersion(options?: { bypassCache?: boolean }): string | null {
+  if (typeof process.env.PASEO_AGY_VERSION_OVERRIDE === "string") {
+    const raw = process.env.PASEO_AGY_VERSION_OVERRIDE.trim();
+    if (!raw || raw.toLowerCase() === "none") return null;
+    return parseAgyVersion(raw);
+  }
+
+  const now = Date.now();
+  if (
+    !options?.bypassCache &&
+    cachedAgyVersion !== undefined &&
+    now - cachedAgyVersionAt < AGY_VERSION_CACHE_TTL_MS
+  ) {
+    return cachedAgyVersion;
+  }
+
+  const home = process.env.HOME || os.homedir();
+  const candidates = [
+    "agy",
+    ...(home
+      ? [path.join(home, ".local", "bin", "agy"), path.join(home, ".gemini", "bin", "agy")]
+      : []),
+    "/opt/homebrew/bin/agy",
+    "/usr/local/bin/agy",
+  ];
+
+  let detected: string | null = null;
+  for (const bin of [...new Set(candidates)]) {
+    try {
+      const out = execFileSync(bin, ["--version"], {
+        encoding: "utf8",
+        timeout: 1500,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const parsed = parseAgyVersion(out);
+      if (parsed) {
+        detected = parsed;
+        break;
+      }
+    } catch {
+      // Try next candidate path
+    }
+  }
+
+  cachedAgyVersion = detected;
+  cachedAgyVersionAt = now;
+  return detected;
+}
 
 interface AgyHookAction {
   type?: string;
@@ -126,6 +199,17 @@ export function hasAutoCompactHook(hooks: AgyHooksFile): boolean {
 function copyHookScriptToDataDir(sourcePath: string): string {
   ensureDataDirs();
   const targetPath = getInstalledHookScriptPath();
+  try {
+    if (fs.existsSync(targetPath)) {
+      const srcBuf = fs.readFileSync(sourcePath);
+      const dstBuf = fs.readFileSync(targetPath);
+      if (srcBuf.equals(dstBuf)) {
+        return targetPath;
+      }
+    }
+  } catch {
+    // fall through to copy
+  }
   const tmpPath = `${targetPath}.${process.pid}.tmp`;
   fs.copyFileSync(sourcePath, tmpPath);
   fs.chmodSync(tmpPath, 0o755);
@@ -154,6 +238,7 @@ export async function getAutoCompactStatus() {
   const bundledScriptPath = resolveBundledHookScriptPath();
   const hooks = readHooksFile(hooksFilePath);
   const cfg = readConfig();
+  const agyVersion = detectAgyVersion();
 
   return {
     hookInstalled: hasAutoCompactHook(hooks),
@@ -162,6 +247,8 @@ export async function getAutoCompactStatus() {
     configFilePath: toDisplayPath(getConfigPath()),
     activeThresholdTokens: cfg.thresholdTokens,
     lastCompactAt: getLatestCompactTimestamp(),
+    agyVersion,
+    nativeOverrideSupported: isNativeOverrideSupported(agyVersion),
   };
 }
 
@@ -221,10 +308,26 @@ export async function installAutoCompactHook() {
     },
   };
 
-  fs.mkdirSync(path.dirname(hooksFilePath), { recursive: true });
-  const tmpPath = `${hooksFilePath}.${process.pid}.tmp`;
+  let resolvedHooksPath = hooksFilePath;
+  let existingMode: number | null = null;
+  try {
+    resolvedHooksPath = fs.realpathSync(hooksFilePath);
+    existingMode = fs.statSync(resolvedHooksPath).mode & 0o777;
+  } catch {
+    // Write to hooksFilePath directly when the file or symlink target does not exist yet.
+  }
+
+  fs.mkdirSync(path.dirname(resolvedHooksPath), { recursive: true });
+  const tmpPath = `${resolvedHooksPath}.${process.pid}.tmp`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(nextHooks, null, 2)}\n`, "utf8");
-  fs.renameSync(tmpPath, hooksFilePath);
+  if (existingMode !== null) {
+    try {
+      fs.chmodSync(tmpPath, existingMode);
+    } catch {
+      // Ignore chmod failures on non-POSIX filesystems
+    }
+  }
+  fs.renameSync(tmpPath, resolvedHooksPath);
 
   console.log(`[agy-auto-compact] Registered PreInvocation hook in ${hooksFilePath}`);
   return {

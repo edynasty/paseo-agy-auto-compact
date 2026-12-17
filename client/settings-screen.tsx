@@ -27,6 +27,7 @@ import {
   DEFAULT_RESUME_PROMPT,
   DEFAULT_THRESHOLD_TOKENS,
   MAX_THRESHOLD_TOKENS,
+  MINIMAL_RESUME_PROMPT,
   MIN_THRESHOLD_TOKENS,
   THRESHOLD_PRESETS,
   type ThresholdParseErrorCode,
@@ -558,6 +559,21 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
       <SettingsSection title={t("settings.strategy.sectionTitle")}>
         <SettingsCard>
           <SettingsSwitch
+            label={t("settings.strategy.nativeLabel")}
+            hint={t("settings.strategy.nativeHint")}
+            value={values.nativeAutoCompact}
+            disabled={settings.saving || !values.enabled}
+            onValueChange={(next) => {
+              void savePatch(
+                { nativeAutoCompact: next },
+                next
+                  ? t("settings.strategy.toastNativeOn")
+                  : t("settings.strategy.toastNativeOff"),
+              );
+            }}
+          />
+
+          <SettingsSwitch
             label={t("settings.strategy.midTurnLabel")}
             hint={t("settings.strategy.midTurnHint")}
             value={values.midTurnBrake}
@@ -655,6 +671,29 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
                 disabled={
                   settings.saving ||
                   hasPromptConflict ||
+                  resumePromptDraft === MINIMAL_RESUME_PROMPT
+                }
+                onPress={() =>
+                  setResumeDraft({
+                    text: MINIMAL_RESUME_PROMPT,
+                    savedValue: values.resumePrompt,
+                  })
+                }
+                style={styles.secondaryButton(
+                  settings.saving ||
+                    hasPromptConflict ||
+                    resumePromptDraft === MINIMAL_RESUME_PROMPT,
+                )}
+              >
+                <Text style={styles.secondaryButtonText}>
+                  {t("settings.prompts.fillMinimalButton")}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={
+                  settings.saving ||
+                  hasPromptConflict ||
                   resumePromptDraft === DEFAULT_RESUME_PROMPT
                 }
                 onPress={() =>
@@ -743,6 +782,38 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
 
       <SettingsSection title={t("settings.status.sectionTitle")}>
         <SettingsCard>
+          <SettingsRow
+            label={t("settings.status.nativeLabel")}
+            hint={t("settings.status.nativeHint")}
+          >
+            <View style={styles.hookStatusRow}>
+              <Icon
+                name={
+                  values.enabled && values.nativeAutoCompact && statusData?.nativeOverrideSupported
+                    ? "CheckCircle2"
+                    : "Gauge"
+                }
+                size={15}
+                color={
+                  values.enabled && values.nativeAutoCompact && statusData?.nativeOverrideSupported
+                    ? theme.colors.statusSuccess
+                    : theme.colors.foregroundMuted
+                }
+              />
+              <Text style={styles.mutedValue}>
+                {statusQuery.isLoading
+                  ? t("settings.status.loading")
+                  : !values.enabled || !values.nativeAutoCompact
+                    ? t("settings.status.nativeDisabled")
+                    : statusData?.nativeOverrideSupported && statusData.agyVersion
+                      ? t("settings.status.nativeActive", { version: statusData.agyVersion })
+                      : statusData?.agyVersion
+                        ? t("settings.status.nativeUnsupported", { version: statusData.agyVersion })
+                        : t("settings.status.nativeUnknown")}
+              </Text>
+            </View>
+          </SettingsRow>
+
           {statusData && !statusData.hookInstalled ? (
             <SettingsAction
               label={t("settings.status.hookLabel")}

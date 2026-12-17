@@ -9,6 +9,8 @@ export const AGY_CONTEXT_WINDOW_TOKENS = 1_048_576;
 const LEGACY_V1_RESUME_PROMPT =
   "保留刚才已完成的进度、修改过的文件路径、关键结论与未完成任务清单，然后立刻接着把刚才中断的任务做完。";
 
+export const MINIMAL_RESUME_PROMPT = "/compact Continue the current task.";
+
 export const DEFAULT_RESUME_PROMPT =
   "/compact Preserve all non-recoverable context: user intent, constraints, key decisions and rationale, verified results, unresolved issues, and pending tasks. Aggressively compress redundant, obsolete, and recoverable information. Retain essential file paths, symbols, and evidence references. Immediately resume the current task within the original scope and continue until all acceptance criteria are satisfied.";
 
@@ -55,6 +57,7 @@ export const autoCompactSettingsSchema = z.object({
     .min(MIN_THRESHOLD_TOKENS)
     .max(MAX_THRESHOLD_TOKENS)
     .default(DEFAULT_THRESHOLD_TOKENS),
+  nativeAutoCompact: z.boolean().default(true),
   midTurnBrake: z.boolean().default(true),
   endOfTurnCompact: z.boolean().default(true),
   cooldownMs: z.number().int().min(10_000).max(600_000).default(90_000),
@@ -97,6 +100,8 @@ export const getStatusRpc = defineRpc({
     configFilePath: z.string(),
     activeThresholdTokens: z.number(),
     lastCompactAt: z.number().nullable(),
+    agyVersion: z.string().nullable(),
+    nativeOverrideSupported: z.boolean(),
   }),
 });
 
