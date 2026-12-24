@@ -5,6 +5,7 @@ import {
   THRESHOLD_PRESETS,
   autoCompactSettings,
   formatTokensCompact,
+  resolveThresholdForModel,
 } from "../shared/settings";
 import { messages } from "./messages";
 
@@ -17,10 +18,18 @@ export function ComposerThresholdControl() {
   const { t } = useTranslation(messages);
 
   // Only render on Antigravity (AGY) sessions; return null elsewhere so zero toolbar space is taken.
-  const isAntigravity = composer.agent.provider === "antigravity";
+  const provider = (composer.agent.provider ?? "").trim().toLowerCase();
+  const isAntigravity =
+    provider === "antigravity" ||
+    provider === "agy" ||
+    provider.startsWith("antigravity/");
 
-  const currentThreshold =
-    settings.status === "ready" ? settings.values.thresholdTokens : null;
+  const resolved =
+    settings.status === "ready"
+      ? resolveThresholdForModel(settings.values, composer.agent.model)
+      : null;
+  const currentThreshold = resolved ? resolved.tokens : null;
+  const activeModelKey = resolved?.matchedModelKey ?? null;
 
   const options = useMemo(() => {
     const list: { value: string; label: string; description?: string }[] = THRESHOLD_PRESETS.map(
@@ -59,13 +68,17 @@ export function ComposerThresholdControl() {
     return null;
   }
 
-  const currentValue = settings.values.enabled
-    ? String(settings.values.thresholdTokens)
-    : OFF_VALUE;
+  const currentValue =
+    settings.values.enabled && currentThreshold !== null
+      ? String(currentThreshold)
+      : OFF_VALUE;
+  const title = activeModelKey
+    ? `${t("composer.title")} · ${t("composer.modelOverrideBadge", { model: activeModelKey })}`
+    : t("composer.title");
 
   return (
     <Select
-      title={t("composer.title")}
+      title={title}
       icon="Gauge"
       value={currentValue}
       options={options}
@@ -84,6 +97,29 @@ export function ComposerThresholdControl() {
 
         const nextTokens = Number(value);
         if (!Number.isFinite(nextTokens)) return;
+        if (activeModelKey) {
+          const ok = await settings.save(
+            {
+              ...settings.values,
+              enabled: true,
+              modelThresholds: {
+                ...(settings.values.modelThresholds ?? {}),
+                [activeModelKey]: nextTokens,
+              },
+            },
+            settings.revision,
+          );
+          if (ok) {
+            toast.show(
+              t("composer.toastModelThresholdSet", {
+                model: activeModelKey,
+                threshold: formatTokensCompact(nextTokens),
+              }),
+              { variant: "success" },
+            );
+          }
+          return;
+        }
         const ok = await settings.save(
           { ...settings.values, enabled: true, thresholdTokens: nextTokens },
           settings.revision,

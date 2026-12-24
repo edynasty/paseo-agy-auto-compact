@@ -14,13 +14,43 @@ const LOG_PATH = path.join(DATA_DIR, "hook.log");
 
 const DEFAULT_CONFIG = {
   enabled: true,
-  thresholdTokens: 272000,
+  thresholdTokens: 384000,
+  modelThresholds: {},
   nativeAutoCompact: true,
   midTurnBrake: true,
   cooldownMs: 90_000,
   debug: false,
   testOverride: null,
 };
+
+const MIN_THRESHOLD_TOKENS = 50_000;
+const MAX_THRESHOLD_TOKENS = 1_000_000;
+
+function normalizeModelKey(model) {
+  return String(model ?? "").trim().toLowerCase().replace(/^antigravity\//, "");
+}
+
+function resolveThresholdForModel(config, modelId) {
+  const norm = normalizeModelKey(modelId);
+  const rules = config?.modelThresholds;
+  if (norm && rules && typeof rules === "object") {
+    let bestTokens = null;
+    let bestLen = -1;
+    for (const [rawKey, rawTokens] of Object.entries(rules)) {
+      const k = normalizeModelKey(rawKey);
+      if (!k) continue;
+      const tokens = Number(rawTokens);
+      if (!Number.isFinite(tokens) || tokens < MIN_THRESHOLD_TOKENS || tokens > MAX_THRESHOLD_TOKENS) continue;
+      if (norm === k) return Math.round(tokens);
+      if (norm.includes(k) && k.length > bestLen) {
+        bestLen = k.length;
+        bestTokens = Math.round(tokens);
+      }
+    }
+    if (bestTokens !== null) return bestTokens;
+  }
+  return Number(config?.thresholdTokens ?? DEFAULT_CONFIG.thresholdTokens);
+}
 
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_LOG_BYTES = 512 * 1024;
@@ -302,7 +332,7 @@ async function main() {
     return;
   }
 
-  const threshold = Number(override ? override.thresholdTokens : config.thresholdTokens);
+  const threshold = Number(override ? override.thresholdTokens : resolveThresholdForModel(config, agentState?.model));
 
   // When Paseo injected native AGY_CLI_AUTO_COMPACT_OVERRIDE for a supported AGY >= 1.5.32 session
   // at or below the active threshold, defer to seamless native compaction with a +32K safety net

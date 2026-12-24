@@ -12,20 +12,20 @@
       "label": "200K",
       "description": "Balanced for everyday development"
     },
-    "250k": {
-      "label": "250K",
-      "description": "Comfortable headroom before 272K"
-    },
     "272k": {
-      "label": "272K (Recommended)",
-      "description": "Recommended balance of context capacity, quality, and speed before long-context degradation"
+      "label": "272K",
+      "description": "Conservative limit for medium-length sessions"
     },
-    "400k": {
-      "label": "400K",
-      "description": "Medium-to-large refactors with fewer mid-turn compactions"
+    "384k": {
+      "label": "384K (Recommended)",
+      "description": "Recommended sweet spot for 1M models: fewer cache rebuilds without long-context drift"
     },
     "512k": {
       "label": "512K",
+      "description": "Medium-to-large refactors with fewer mid-turn compactions"
+    },
+    "640k": {
+      "label": "640K",
       "description": "Extended-context tasks"
     }
   },
@@ -40,18 +40,20 @@
     "title": "Context compact limit",
     "customLabel": "{{threshold}} (Custom)",
     "customDescription": "{{exact}} tokens",
+    "modelOverrideBadge": "Model override: {{model}}",
     "offLabel": "Disable auto-compact",
     "offDescription": "Pause automatic /compact and use AGY default behavior",
     "toastPaused": "AGY auto-compact paused",
-    "toastThresholdSet": "AGY auto-compact threshold set to {{threshold}}"
+    "toastThresholdSet": "AGY auto-compact threshold set to {{threshold}}",
+    "toastModelThresholdSet": "Set {{model}} threshold to {{threshold}}"
   },
   "settings": {
     "errorSectionTitle": "AGY context settings",
     "loadErrorLabel": "Failed to load settings",
     "retry": "Retry",
     "invalidLabel": "Saved settings are invalid",
-    "resetDefaultShort": "Reset to defaults (272K)",
-    "toastResetSuccess": "Defaults restored (272K)",
+    "resetDefaultShort": "Reset to defaults (384K)",
+    "toastResetSuccess": "Defaults restored (384K)",
     "saveFailed": "Save failed: {{error}}",
     "summary": {
       "sectionTitle": "Active configuration",
@@ -61,7 +63,7 @@
       "statusActive": "Active",
       "statusOff": "Off",
       "legendMin": "50K",
-      "legendRecommended": "272K recommended",
+      "legendRecommended": "384K recommended",
       "legendMax": "1M window"
     },
     "threshold": {
@@ -75,14 +77,26 @@
       "presetAccessibility": "Set context threshold to {{label}}",
       "toastPresetChanged": "Context threshold switched to {{threshold}}",
       "customLabel": "Custom threshold (tokens)",
-      "customHint": "Accepts exact integers or k/m suffixes such as 240000, 250k, or 272K (range 50K to 1M)",
-      "customPlaceholder": "e.g. 272000 or 250k",
+      "customHint": "Accepts exact integers or k/m suffixes such as 272000, 384k, or 512K (range 50K to 1M)",
+      "customPlaceholder": "e.g. 384000 or 384k",
       "applyButton": "Apply threshold",
       "applyAccessibility": "Apply custom context threshold",
       "toastCustomApplied": "Context threshold set to {{threshold}} ({{exact}} tokens)",
-      "errorEmpty": "Enter a context threshold, such as 250k or 272000",
-      "errorFormat": "Invalid format. Enter a number or k/m suffix, such as 250k or 272000",
+      "errorEmpty": "Enter a context threshold, such as 384k or 384000",
+      "errorFormat": "Invalid format. Enter a number or k/m suffix, such as 384k or 384000",
       "errorRange": "Threshold must be between {{min}} ({{minExact}}) and {{max}} ({{maxExact}})"
+    },
+    "modelThresholds": {
+      "sectionTitle": "Per-model context limits",
+      "hint": "OMP-style per-model overrides. Supports exact IDs or longest substring matching (ignoring antigravity/ prefix); unmatched models inherit the global default.",
+      "modelPlaceholder": "Model ID, e.g. claude-opus-5-5, gemini-4-neon",
+      "thresholdPlaceholder": "e.g. 256k / 512k",
+      "saveButton": "Save rule",
+      "removeButton": "Remove",
+      "empty": "No per-model rules configured. All models use the global default {{threshold}}.",
+      "errorEmptyModel": "Enter or pick a model ID (e.g. claude-opus-5-5, gemini-4-neon)",
+      "toastSaved": "Set {{model}} threshold to {{threshold}}",
+      "toastRemoved": "Removed override for {{model}}"
     },
     "strategy": {
       "sectionTitle": "Trigger strategy",
@@ -121,7 +135,7 @@
       "loadSavedHint": "Discard only the drafts that conflict with updates from another window",
       "loadSavedAction": "Load",
       "resetAllLabel": "Reset all settings to defaults",
-      "resetAllHint": "Restore the 272K threshold, default compact prompt, and recommended strategy",
+      "resetAllHint": "Restore the 384K global threshold, clear per-model overrides, and restore default prompts and strategy",
       "resetAllAction": "Reset defaults"
     },
     "howItWorks": {
@@ -154,7 +168,8 @@
       "syncedConfigLabel": "Synced hook config",
       "toastHookInstalled": "AGY PreInvocation hook installed. Active immediately for Paseo-managed AGY sessions.",
       "toastHookAlreadyInstalled": "AGY PreInvocation hook is already installed.",
-      "toastHookScriptMissing": "Hook script not found at {{path}}"
+      "toastHookScriptMissing": "Hook script not found at {{path}}",
+      "toastHooksFileInvalid": "hooks.json is invalid or changed concurrently; refused to overwrite: {{message}}"
     }
   }
 }

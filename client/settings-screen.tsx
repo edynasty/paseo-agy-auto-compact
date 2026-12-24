@@ -26,15 +26,18 @@ import {
   COOLDOWN_OPTIONS,
   DEFAULT_RESUME_PROMPT,
   DEFAULT_THRESHOLD_TOKENS,
+  KNOWN_AGY_MODEL_PRESETS,
   MAX_THRESHOLD_TOKENS,
   MINIMAL_RESUME_PROMPT,
   MIN_THRESHOLD_TOKENS,
   THRESHOLD_PRESETS,
   type ThresholdParseErrorCode,
   autoCompactSettings,
+  canonicalModelRuleKey,
   formatTokensCompact,
   getStatusRpc,
   installHookRpc,
+  normalizeModelKey,
   parseThresholdInput,
 } from "../shared/settings";
 import { messages } from "./messages";
@@ -73,7 +76,9 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
           ? t("settings.status.toastHookInstalled")
           : res.code === "already_installed"
             ? t("settings.status.toastHookAlreadyInstalled")
-            : t("settings.status.toastHookScriptMissing", { path: res.hookScriptPath });
+            : res.code === "hooks_file_invalid"
+              ? t("settings.status.toastHooksFileInvalid", { message: res.message })
+              : t("settings.status.toastHookScriptMissing", { path: res.hookScriptPath });
       toast.show(msg, { variant: res.hookInstalled ? "success" : "warning" });
     },
     onError: (err) => {
@@ -89,6 +94,9 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
   );
   const [resumeDraft, setResumeDraft] = useState<PromptDraft | null>(null);
   const [endDraft, setEndDraft] = useState<PromptDraft | null>(null);
+  const [modelKeyDraft, setModelKeyDraft] = useState("");
+  const [modelThresholdDraft, setModelThresholdDraft] = useState("384k");
+  const [modelRuleError, setModelRuleError] = useState<string | null>(null);
 
   const savedThreshold = settings.status === "ready" ? settings.values.thresholdTokens : null;
 
@@ -314,6 +322,108 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
         lineHeight: 18,
         color: theme.colors.foregroundMuted,
       },
+      modelPresetChips: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        gap: 6,
+        paddingTop: 4,
+      },
+      modelPresetChip: (highlighted: boolean, disabled: boolean) => ({
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: highlighted ? theme.colors.accent : theme.colors.border,
+        backgroundColor: highlighted ? theme.colors.surface1 : theme.colors.surface2,
+        opacity: disabled ? 0.5 : 1,
+      }),
+      modelPresetChipText: (highlighted: boolean) => ({
+        fontSize: 12,
+        fontWeight: highlighted ? ("600" as const) : ("500" as const),
+        color: highlighted ? theme.colors.accent : theme.colors.foreground,
+        fontVariant: ["tabular-nums"] as ("tabular-nums")[],
+      }),
+      modelInputRow: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        alignItems: "center" as const,
+        gap: 8,
+        paddingTop: 8,
+      },
+      modelKeyInputWrap: {
+        flex: 2,
+        minWidth: 180,
+      },
+      modelThresholdInputWrap: {
+        flex: 1,
+        minWidth: 110,
+      },
+      modelTextInput: {
+        width: "100%" as const,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface2,
+        color: theme.colors.foreground,
+        fontSize: 13,
+      },
+      quickValueChip: (disabled: boolean) => ({
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface2,
+        opacity: disabled ? 0.5 : 1,
+      }),
+      quickValueChipText: {
+        fontSize: 11,
+        color: theme.colors.foregroundMuted,
+        fontVariant: ["tabular-nums"] as ("tabular-nums")[],
+      },
+      modelRulesList: {
+        gap: 6,
+        paddingTop: 10,
+      },
+      modelRuleRow: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        justifyContent: "space-between" as const,
+        gap: 10,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface2,
+      },
+      modelRuleEditArea: {
+        flex: 1,
+        minWidth: 0,
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        justifyContent: "space-between" as const,
+        gap: 8,
+      },
+      modelRuleKeyText: {
+        fontSize: 13,
+        fontWeight: "600" as const,
+        color: theme.colors.foreground,
+        flexShrink: 1,
+      },
+      modelRuleValueText: {
+        fontSize: 12,
+        fontWeight: "600" as const,
+        color: theme.colors.accent,
+        fontVariant: ["tabular-nums"] as ("tabular-nums")[],
+      },
+      modelEmptyText: {
+        fontSize: 12,
+        color: theme.colors.foregroundMuted,
+        paddingTop: 8,
+      },
     }),
     [theme, layout.compact],
   );
@@ -390,6 +500,55 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
         threshold: formatTokensCompact(parsed.tokens),
         exact: parsed.tokens.toLocaleString("en-US"),
       }),
+    );
+  }
+
+  async function handleSaveModelRule() {
+    const key = normalizeModelKey(modelKeyDraft);
+    if (!key) {
+      setModelRuleError(t("settings.modelThresholds.errorEmptyModel"));
+      return;
+    }
+    const parsed = parseThresholdInput(modelThresholdDraft);
+    if ("errorCode" in parsed) {
+      if (parsed.errorCode === "empty") setModelRuleError(t("settings.threshold.errorEmpty"));
+      else if (parsed.errorCode === "invalid_format") {
+        setModelRuleError(t("settings.threshold.errorFormat"));
+      } else {
+        setModelRuleError(
+          t("settings.threshold.errorRange", {
+            min: formatTokensCompact(MIN_THRESHOLD_TOKENS),
+            minExact: MIN_THRESHOLD_TOKENS.toLocaleString("en-US"),
+            max: formatTokensCompact(MAX_THRESHOLD_TOKENS),
+            maxExact: MAX_THRESHOLD_TOKENS.toLocaleString("en-US"),
+          }),
+        );
+      }
+      return;
+    }
+    setModelRuleError(null);
+    const nextRules = {
+      ...(values.modelThresholds ?? {}),
+      [key]: parsed.tokens,
+    };
+    const ok = await savePatch(
+      { modelThresholds: nextRules },
+      t("settings.modelThresholds.toastSaved", {
+        model: key,
+        threshold: formatTokensCompact(parsed.tokens),
+      }),
+    );
+    if (ok) {
+      setModelKeyDraft("");
+    }
+  }
+
+  async function handleRemoveModelRule(key: string) {
+    const nextRules = { ...(values.modelThresholds ?? {}) };
+    delete nextRules[key];
+    await savePatch(
+      { modelThresholds: nextRules },
+      t("settings.modelThresholds.toastRemoved", { model: key }),
     );
   }
 
@@ -553,6 +712,147 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
               </Pressable>
             </View>
           </SettingsInput>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.modelThresholds.sectionTitle")}>
+        <SettingsCard>
+          <SettingsRow
+            label={t("settings.modelThresholds.sectionTitle")}
+            hint={t("settings.modelThresholds.hint")}
+            error={modelRuleError}
+          >
+            <View style={styles.modelPresetChips}>
+              {KNOWN_AGY_MODEL_PRESETS.map((preset) => {
+                const ruleKey = canonicalModelRuleKey(preset.key);
+                const configured = values.modelThresholds?.[ruleKey];
+                const active = normalizeModelKey(modelKeyDraft) === ruleKey;
+                const highlighted = active || configured !== undefined;
+                return (
+                  <Pressable
+                    key={preset.key}
+                    accessibilityRole="button"
+                    disabled={settings.saving}
+                    onPress={() => {
+                      setModelKeyDraft(ruleKey);
+                      setModelThresholdDraft(
+                        configured
+                          ? formatTokensCompact(configured).toLowerCase()
+                          : String(values.thresholdTokens),
+                      );
+                      if (modelRuleError) setModelRuleError(null);
+                    }}
+                    style={styles.modelPresetChip(highlighted, settings.saving)}
+                  >
+                    <Text style={styles.modelPresetChipText(highlighted)}>
+                      {configured
+                        ? `${preset.label} · ${formatTokensCompact(configured)}`
+                        : preset.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.modelInputRow}>
+              <View style={styles.modelKeyInputWrap}>
+                <TextInput
+                  accessibilityLabel={t("settings.modelThresholds.modelPlaceholder")}
+                  value={modelKeyDraft}
+                  editable={!settings.saving}
+                  onChangeText={(text) => {
+                    setModelKeyDraft(text);
+                    if (modelRuleError) setModelRuleError(null);
+                  }}
+                  placeholder={t("settings.modelThresholds.modelPlaceholder")}
+                  placeholderTextColor={theme.colors.foregroundMuted}
+                  style={styles.modelTextInput}
+                />
+              </View>
+              <View style={styles.modelThresholdInputWrap}>
+                <TextInput
+                  accessibilityLabel={t("settings.modelThresholds.thresholdPlaceholder")}
+                  value={modelThresholdDraft}
+                  editable={!settings.saving}
+                  onChangeText={(text) => {
+                    setModelThresholdDraft(text);
+                    if (modelRuleError) setModelRuleError(null);
+                  }}
+                  onSubmitEditing={() => void handleSaveModelRule()}
+                  placeholder={t("settings.modelThresholds.thresholdPlaceholder")}
+                  placeholderTextColor={theme.colors.foregroundMuted}
+                  style={styles.modelTextInput}
+                />
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                disabled={settings.saving}
+                onPress={() => void handleSaveModelRule()}
+                style={styles.primaryButton(settings.saving)}
+              >
+                <Text style={styles.primaryButtonText}>
+                  {t("settings.modelThresholds.saveButton")}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.modelPresetChips}>
+              {[200_000, 272_000, 384_000, 512_000, 640_000].map((tokens) => (
+                <Pressable
+                  key={tokens}
+                  accessibilityRole="button"
+                  disabled={settings.saving}
+                  onPress={() => {
+                    setModelThresholdDraft(String(tokens));
+                    if (modelRuleError) setModelRuleError(null);
+                  }}
+                  style={styles.quickValueChip(settings.saving)}
+                >
+                  <Text style={styles.quickValueChipText}>{formatTokensCompact(tokens)}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {Object.keys(values.modelThresholds ?? {}).length > 0 ? (
+              <View style={styles.modelRulesList}>
+                {Object.entries(values.modelThresholds ?? {}).map(([key, tokens]) => (
+                  <View key={key} style={styles.modelRuleRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={settings.saving}
+                      onPress={() => {
+                        setModelKeyDraft(key);
+                        setModelThresholdDraft(formatTokensCompact(tokens).toLowerCase());
+                        if (modelRuleError) setModelRuleError(null);
+                      }}
+                      style={styles.modelRuleEditArea}
+                    >
+                      <Text numberOfLines={1} style={styles.modelRuleKeyText}>
+                        {key}
+                      </Text>
+                      <Text style={styles.modelRuleValueText}>{formatTokensCompact(tokens)}</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={settings.saving}
+                      onPress={() => void handleRemoveModelRule(key)}
+                      style={styles.secondaryButton(settings.saving)}
+                    >
+                      <Text style={styles.secondaryButtonText}>
+                        {t("settings.modelThresholds.removeButton")}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <Text style={styles.modelEmptyText}>
+                {t("settings.modelThresholds.empty", {
+                  threshold: formatTokensCompact(values.thresholdTokens),
+                })}
+              </Text>
+            )}
+          </SettingsRow>
         </SettingsCard>
       </SettingsSection>
 
@@ -747,6 +1047,9 @@ export function AutoCompactSettingsScreen({ theme, layout }: PluginSurfaceProps)
               if (ok) {
                 setResumeDraft(null);
                 setEndDraft(null);
+                setModelKeyDraft("");
+                setModelThresholdDraft("384k");
+                setModelRuleError(null);
                 const defaultThreshold = String(DEFAULT_THRESHOLD_TOKENS);
                 setThresholdDraft(defaultThreshold);
                 setThresholdErrorCode(null);

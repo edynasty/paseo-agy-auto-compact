@@ -12,20 +12,20 @@
       "label": "200K",
       "description": "稳健均衡，适合日常开发"
     },
-    "250k": {
-      "label": "250K",
-      "description": "甜点区，在 272K 前留出余量"
-    },
     "272k": {
-      "label": "272K（推荐）",
-      "description": "推荐阈值，兼顾上下文容量与质量，减少长上下文衰减与变慢"
+      "label": "272K",
+      "description": "偏保守，适合中等长度对话"
     },
-    "400k": {
-      "label": "400K",
-      "description": "中大型重构，减少中途压缩次数"
+    "384k": {
+      "label": "384K（推荐）",
+      "description": "推荐阈值，兼顾全系 1M 模型容量与速度，减少频繁压缩重建缓存"
     },
     "512k": {
       "label": "512K",
+      "description": "中大型重构，进一步减少中途压缩次数"
+    },
+    "640k": {
+      "label": "640K",
       "description": "超长上下文任务"
     }
   },
@@ -40,18 +40,20 @@
     "title": "上下文压缩上限",
     "customLabel": "{{threshold}}（自定义）",
     "customDescription": "{{exact}} tokens",
+    "modelOverrideBadge": "模型专属：{{model}}",
     "offLabel": "关闭自动压缩",
     "offDescription": "暂停自动压缩，使用 AGY 默认行为",
     "toastPaused": "已暂停 AGY 自动压缩",
-    "toastThresholdSet": "AGY 自动压缩阈值已设为 {{threshold}}"
+    "toastThresholdSet": "AGY 自动压缩阈值已设为 {{threshold}}",
+    "toastModelThresholdSet": "已为 {{model}} 设置阈值 {{threshold}}"
   },
   "settings": {
     "errorSectionTitle": "AGY 上下文设置",
     "loadErrorLabel": "读取设置失败",
     "retry": "重试",
     "invalidLabel": "已保存的配置格式异常",
-    "resetDefaultShort": "恢复默认 (272K)",
-    "toastResetSuccess": "已恢复默认设置（272K）",
+    "resetDefaultShort": "恢复默认 (384K)",
+    "toastResetSuccess": "已恢复默认设置（384K）",
     "saveFailed": "保存失败：{{error}}",
     "summary": {
       "sectionTitle": "当前生效配置",
@@ -61,7 +63,7 @@
       "statusActive": "运行中",
       "statusOff": "已关闭",
       "legendMin": "50K",
-      "legendRecommended": "272K 推荐阈值",
+      "legendRecommended": "384K 推荐阈值",
       "legendMax": "1M 窗口上限"
     },
     "threshold": {
@@ -75,14 +77,26 @@
       "presetAccessibility": "设置上下文阈值为 {{label}}",
       "toastPresetChanged": "上下文阈值已切换为 {{threshold}}",
       "customLabel": "自定义阈值（tokens）",
-      "customHint": "支持填精确数字或简写，如 240000、250k、272K（范围 50K – 1M）",
-      "customPlaceholder": "例如 272000 或 250k",
+      "customHint": "支持填精确数字或简写，如 272000、384k、512K（范围 50K – 1M）",
+      "customPlaceholder": "例如 384000 或 384k",
       "applyButton": "应用阈值",
       "applyAccessibility": "应用自定义上下文阈值",
       "toastCustomApplied": "上下文阈值已设为 {{threshold}}（{{exact}} tokens）",
-      "errorEmpty": "请输入上下文阈值，例如 250k 或 272000",
-      "errorFormat": "格式无效，请输入数字或带 k/m 后缀，例如 250k、272000",
+      "errorEmpty": "请输入上下文阈值，例如 384k 或 384000",
+      "errorFormat": "格式无效，请输入数字或带 k/m 后缀，例如 384k、384000",
       "errorRange": "阈值需在 {{min}}（{{minExact}}）到 {{max}}（{{maxExact}}）之间"
+    },
+    "modelThresholds": {
+      "sectionTitle": "按模型单独设置上下文上限",
+      "hint": "类似 OMP 的单模型上下文配置；支持完整模型 ID 或子串匹配（最长匹配优先，自动忽略 antigravity/ 前缀），未匹配的模型沿用上方全局默认阈值。",
+      "modelPlaceholder": "模型 ID，如 claude-opus-5-5、gemini-4-neon",
+      "thresholdPlaceholder": "例如 256k / 512k",
+      "saveButton": "保存模型规则",
+      "removeButton": "移除",
+      "empty": "未配置模型专属上限，所有模型均使用全局默认 {{threshold}}。",
+      "errorEmptyModel": "请输入或点选模型 ID（例如 claude-opus-5-5、gemini-4-neon）",
+      "toastSaved": "已为 {{model}} 设置专属阈值 {{threshold}}",
+      "toastRemoved": "已移除 {{model}} 的专属阈值"
     },
     "strategy": {
       "sectionTitle": "触发策略",
@@ -121,7 +135,7 @@
       "loadSavedHint": "只放弃与其他窗口冲突的草稿",
       "loadSavedAction": "载入",
       "resetAllLabel": "恢复全部默认设置",
-      "resetAllHint": "重置为 272K 阈值、默认压缩提示词与全部推荐策略",
+      "resetAllHint": "重置为 384K 全局阈值、清空单模型规则并恢复默认提示词与推荐策略",
       "resetAllAction": "恢复默认"
     },
     "howItWorks": {
@@ -154,7 +168,8 @@
       "syncedConfigLabel": "Hook 同步配置",
       "toastHookInstalled": "已自动挂载 AGY PreInvocation Hook，所有 Paseo 托管的 AGY 会话即刻生效。",
       "toastHookAlreadyInstalled": "AGY PreInvocation Hook 已挂载，无需重复安装。",
-      "toastHookScriptMissing": "未找到刹车脚本：{{path}}"
+      "toastHookScriptMissing": "未找到刹车脚本：{{path}}",
+      "toastHooksFileInvalid": "hooks.json 格式异常或发生并发变更，已拒绝覆盖：{{message}}"
     }
   }
 }

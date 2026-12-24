@@ -1,6 +1,11 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { autoCompactSettings, getStatusRpc, installHookRpc } from "./shared/settings";
-import { handleAgentOpenBefore, handleTurnAfter, handleTurnBefore } from "./server/auto-compact";
+import {
+  handleAgentCreateBefore,
+  handleAgentOpenBefore,
+  handleTurnAfter,
+  handleTurnBefore,
+} from "./server/auto-compact";
 import {
   ensureDataDirs,
   getConfigPath,
@@ -45,6 +50,7 @@ export default function contribute(server: PluginServerContext) {
     `[agy-auto-compact] Loaded (enabled=${cfg.enabled}, thresholdTokens=${cfg.thresholdTokens}, nativeAutoCompact=${cfg.nativeAutoCompact}, midTurnBrake=${cfg.midTurnBrake}, config=${getConfigPath()})`,
   );
 
+  const removeCreateBefore = server.addHook("agent.create.before", handleAgentCreateBefore);
   const removeOpenBefore = server.addHook("agent.open.before", handleAgentOpenBefore);
   const removeTurnBefore = server.addHook("agent.turn.before", handleTurnBefore);
   const removeTurnAfter = server.addHook("agent.turn.after", handleTurnAfter);
@@ -52,6 +58,7 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     setBrakeHookActive(false);
     removeSettingsSub();
+    removeCreateBefore();
     removeOpenBefore();
     removeTurnBefore();
     removeTurnAfter();

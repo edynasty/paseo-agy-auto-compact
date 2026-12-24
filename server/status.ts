@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { BRAKE_HOOK_SCRIPT_SOURCE } from "./brake-script-source";
 import {
   ensureDataDirs,
   getConfigPath,
@@ -150,17 +151,38 @@ function quoteCommandArg(arg: string): string {
   return /\s/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
 }
 
-function readHooksFile(filePath: string): AgyHooksFile {
+type HooksFileReadResult =
+  | { ok: true; exists: false; hooks: AgyHooksFile; rawText: "" }
+  | { ok: true; exists: true; hooks: AgyHooksFile; rawText: string }
+  | { ok: false; error: string };
+
+function readHooksFileSafe(filePath: string): HooksFileReadResult {
+  let rawText: string;
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as AgyHooksFile;
+    rawText = fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { ok: true, exists: false, hooks: {}, rawText: "" };
     }
-    return {};
-  } catch {
-    return {};
+    return { ok: false, error: `Failed to read ${toDisplayPath(filePath)}: ${String(err)}` };
   }
+  try {
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, error: `${toDisplayPath(filePath)} must contain a JSON object.` };
+    }
+    return { ok: true, exists: true, hooks: parsed as AgyHooksFile, rawText };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `${toDisplayPath(filePath)} contains invalid JSON (${err instanceof Error ? err.message : String(err)}).`,
+    };
+  }
+}
+
+function readHooksFile(filePath: string): AgyHooksFile {
+  const res = readHooksFileSafe(filePath);
+  return res.ok ? res.hooks : {};
 }
 
 function listActionsContainBrakeHook(actions: unknown): boolean {
@@ -196,22 +218,24 @@ export function hasAutoCompactHook(hooks: AgyHooksFile): boolean {
   return false;
 }
 
-function copyHookScriptToDataDir(sourcePath: string): string {
+function materializeHookScriptToDataDir(sourcePath: string | null): string {
   ensureDataDirs();
   const targetPath = getInstalledHookScriptPath();
+  const srcBuf = sourcePath
+    ? fs.readFileSync(sourcePath)
+    : Buffer.from(BRAKE_HOOK_SCRIPT_SOURCE, "utf8");
   try {
     if (fs.existsSync(targetPath)) {
-      const srcBuf = fs.readFileSync(sourcePath);
       const dstBuf = fs.readFileSync(targetPath);
       if (srcBuf.equals(dstBuf)) {
         return targetPath;
       }
     }
   } catch {
-    // fall through to copy
+    // fall through to write
   }
   const tmpPath = `${targetPath}.${process.pid}.tmp`;
-  fs.copyFileSync(sourcePath, tmpPath);
+  fs.writeFileSync(tmpPath, srcBuf);
   fs.chmodSync(tmpPath, 0o755);
   fs.renameSync(tmpPath, targetPath);
   return targetPath;
@@ -226,8 +250,7 @@ export function syncInstalledHookScript(): void {
     const installedPath = getInstalledHookScriptPath();
     if (!fs.existsSync(installedPath)) return;
     const bundledPath = resolveBundledHookScriptPath();
-    if (!bundledPath) return;
-    copyHookScriptToDataDir(bundledPath);
+    materializeHookScriptToDataDir(bundledPath);
   } catch (err) {
     console.error("[agy-auto-compact] Failed to sync installed hook script:", err);
   }
@@ -255,31 +278,28 @@ export async function getAutoCompactStatus() {
 export async function installAutoCompactHook() {
   const hooksFilePath = getHooksFilePath();
   const bundledScriptPath = resolveBundledHookScriptPath();
-  if (!bundledScriptPath) {
-    const missingPath = toDisplayPath(path.join(process.cwd(), "scripts", HOOK_SCRIPT_BASENAME));
+
+  const hooksRead = readHooksFileSafe(hooksFilePath);
+  if (!hooksRead.ok) {
     return {
       hookInstalled: false,
-      code: "script_missing" as const,
-      hookScriptPath: missingPath,
-      message: `Hook script not found: ${missingPath}`,
+      code: "hooks_file_invalid" as const,
+      hookScriptPath: toDisplayPath(bundledScriptPath ?? getInstalledHookScriptPath()),
+      message: `${hooksRead.error} Refusing to overwrite ${toDisplayPath(hooksFilePath)}.`,
     };
   }
-
-  const hooks = readHooksFile(hooksFilePath);
+  const hooks = hooksRead.hooks;
   if (hasAutoCompactHook(hooks)) {
+    const stablePath = materializeHookScriptToDataDir(bundledScriptPath);
     return {
       hookInstalled: true,
       code: "already_installed" as const,
-      hookScriptPath: toDisplayPath(
-        fs.existsSync(getInstalledHookScriptPath())
-          ? getInstalledHookScriptPath()
-          : bundledScriptPath,
-      ),
+      hookScriptPath: toDisplayPath(stablePath),
       message: "AGY PreInvocation hook is already installed.",
     };
   }
 
-  const stableScriptPath = copyHookScriptToDataDir(bundledScriptPath);
+  const stableScriptPath = materializeHookScriptToDataDir(bundledScriptPath);
   const nodeBin = resolveNodeBinary();
   const command = `${quoteCommandArg(nodeBin)} ${quoteCommandArg(stableScriptPath)}`;
 
@@ -318,6 +338,22 @@ export async function installAutoCompactHook() {
   }
 
   fs.mkdirSync(path.dirname(resolvedHooksPath), { recursive: true });
+  if (hooksRead.exists) {
+    try {
+      const currentRaw = fs.readFileSync(resolvedHooksPath, "utf8");
+      if (currentRaw !== hooksRead.rawText) {
+        return {
+          hookInstalled: false,
+          code: "hooks_file_invalid" as const,
+          hookScriptPath: toDisplayPath(stableScriptPath),
+          message: `${toDisplayPath(hooksFilePath)} changed concurrently; please retry install.`,
+        };
+      }
+      fs.writeFileSync(`${resolvedHooksPath}.bak`, hooksRead.rawText, "utf8");
+    } catch {
+      // Ignore backup failure; atomic rename still protects the target file
+    }
+  }
   const tmpPath = `${resolvedHooksPath}.${process.pid}.tmp`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(nextHooks, null, 2)}\n`, "utf8");
   if (existingMode !== null) {
